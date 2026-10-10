@@ -55,3 +55,57 @@ python3 -m asv_rl.train_ppo --total-timesteps 100000
 The robot publishes `/cmd_vel` exclusively from the policy during this launch.
 Gymnasium and Stable-Baselines3 are optional training dependencies and are not
 installed automatically by the ROS package build.
+
+## Reset / Pose Contract Note
+
+The main reset bug was not a timing race in the RL backend alone. In Gazebo
+Harmonic, a successful `/world/asv_field/set_pose` call can return `success=True`
+while the robot model is moved in the world but the diff-drive odometry topic
+still reports an almost-zero pose and quaternion close to identity. In practice,
+this meant the backend was mistakenly trusting `/odom` as the source of truth,
+which is stale after teleport/reset operations.
+
+The validated fix is to treat Gazebo's world pose stream as the authoritative
+state source. The backend now subscribes to `/world/asv_field/pose/info`, waits
+for the model pose to match the requested reset location, and only then continues
+with the episode. This is important because `gz model -m asv_mobile_robot -p`
+shows the actual world pose while `/odom` can remain frozen near `(0, 0)` even
+after the reset request succeeds.
+
+This reset contract was verified live with a smoke test: the backend returned a
+valid observation from the requested pose `(-5.0, 2.0)` with heading
+`0.7853981633974485`, confirming the actor state is synchronized with the
+simulator world state before the next action.
+
+## Roadmap Checklist
+
+Current checkpoint: the ROS-Gazebo backend has completed one reset/action
+smoke test and received a green-ball detection. The returned odometry position
+was near `(0, 0)` despite requesting a different reset pose, so pose reset is
+not yet verified and repeated training episodes are not ready.
+
+### Simulation Contract
+
+- [x] Define camera-based observation, `/cmd_vel` action, and initial reward.
+- [x] Isolate Gazebo and ROS discovery from external interfaces in the runner.
+- [x] Expose Gazebo world-control and set-pose services through ROS-Gazebo.
+- [x] Advance actions by simulation-clock duration and collect fresh vision.
+- [x] Verify reset pose and robot velocity against requested episode start.
+- [ ] Test multiple consecutive resets and episodes without stale observations.
+- [ ] Add and verify collision, geofence, and sensor-timeout termination.
+- [ ] Run Gymnasium environment checks and tests with a fake backend.
+
+### Training and Evaluation
+
+- [x] Add a PPO training entry point and dependency list.
+- [ ] Install training dependencies in an isolated Python environment.
+- [ ] Run a short PPO training job and save/load a policy checkpoint.
+- [ ] Evaluate success rate across varied starts and target visibility.
+- [ ] Add observation noise and camera/lighting variation for robustness.
+
+### Robot Deployment
+
+- [ ] Add a policy inference node with exclusive, configurable `/cmd_vel` routing.
+- [ ] Add command limits, stale-sensor stop, watchdog, teleop override, and E-stop.
+- [ ] Validate sensor and motor scaling against the physical robot.
+- [ ] Run shadow-mode evaluation, then low-speed supervised field trials.

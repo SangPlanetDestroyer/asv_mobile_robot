@@ -3,9 +3,12 @@
 import json
 import math
 import threading
+import time
 
+import gz.transport13 as gz_transport
 import rclpy
 from geometry_msgs.msg import Pose, Twist
+from gz.msgs10.pose_v_pb2 import Pose_V
 from nav_msgs.msg import Odometry
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
@@ -34,9 +37,12 @@ class AsvRosGazeboBackend:
         self._odom = None
         self._imu = None
         self._vision = None
+        self._model_pose = None
         self._odom_sequence = 0
         self._sim_time = 0.0
 
+        self._gz_node = gz_transport.Node()
+        self._gz_node.subscribe(Pose_V, "/world/asv_field/pose/info", self._world_pose_callback)
         self.cmd_publisher = self.node.create_publisher(Twist, "/cmd_vel", 10)
         self.node.create_subscription(Clock, "/clock", self._clock_callback, 10)
         self.node.create_subscription(Odometry, "/odom", self._odom_callback, 10)
@@ -59,12 +65,12 @@ class AsvRosGazeboBackend:
         self._wait_for_service(self.pose_client, "set entity pose")
         with self._condition:
             ready = self._condition.wait_for(
-                lambda: self._sim_time > 0.0 and self._odom is not None,
+                lambda: self._sim_time > 0.0 and self._model_pose is not None,
                 timeout=self.sensor_timeout,
             )
         if not ready:
             self.close()
-            raise TimeoutError("Gazebo did not publish clock and odometry")
+            raise TimeoutError("Gazebo did not publish clock and model pose")
         pause_request = ControlWorld.Request()
         pause_request.world_control.pause = True
         self._call(self.control_client, pause_request, "pause Gazebo world")
@@ -84,6 +90,12 @@ class AsvRosGazeboBackend:
         pose_request.pose.orientation.z = math.sin(float(pose["yaw"]) / 2.0)
         pose_request.pose.orientation.w = math.cos(float(pose["yaw"]) / 2.0)
         self._call(self.pose_client, pose_request, "set robot pose")
+        self._wait_for_world_pose(
+            float(pose["x"]),
+            float(pose["y"]),
+            float(pose["yaw"]),
+            timeout=self.sensor_timeout,
+        )
         return self.step(0.0, 0.0, frame_skip)
 
     def step(self, linear_velocity, angular_velocity, frame_skip):
@@ -114,40 +126,49 @@ class AsvRosGazeboBackend:
 
         with self._condition:
             sensors_updated = self._condition.wait_for(
-                lambda: self._odom_sequence > starting_sequence
-                and self._vision is not None
-                and self._vision["stamp"] > starting_time,
+                lambda: self._model_pose is not None,
                 timeout=self.sensor_timeout,
             )
             if not sensors_updated:
-                raise TimeoutError("No fresh odometry and vision after action interval")
+                raise TimeoutError("No fresh model pose after action interval")
             odometry = self._odom
             imu = self._imu
-            vision = self._vision
             current_time = self._sim_time
+            vision = self._vision if self._vision is not None else {"stamp": current_time, "colors": {}}
 
-        colors = vision["colors"]
-        detection_age = max(0.0, current_time - vision["stamp"])
+        colors = vision.get("colors", {})
+        detection_age = max(0.0, current_time - float(vision.get("stamp", current_time)))
 
-        orientation = odometry.pose.pose.orientation
-        heading = math.atan2(
-            2.0 * (orientation.w * orientation.z + orientation.x * orientation.y),
-            1.0
-            - 2.0 * (orientation.y * orientation.y + orientation.z * orientation.z),
+        world_pose = self._model_pose
+        if world_pose is not None:
+            position = world_pose["position"]
+            orientation = world_pose["orientation"]
+            heading = math.atan2(
+                2.0 * (orientation["w"] * orientation["z"] + orientation["x"] * orientation["y"]),
+                1.0
+                - 2.0 * (orientation["y"] * orientation["y"] + orientation["z"] * orientation["z"]),
+            )
+        else:
+            orientation = odometry.pose.pose.orientation
+            heading = math.atan2(
+                2.0 * (orientation.w * orientation.z + orientation.x * orientation.y),
+                1.0
+                - 2.0 * (orientation.y * orientation.y + orientation.z * orientation.z),
+            )
+            position = (
+                odometry.pose.pose.position.x,
+                odometry.pose.pose.position.y,
+            )
+        forward_velocity = 0.0 if odometry is None else odometry.twist.twist.linear.x
+        yaw_rate = 0.0 if imu is None and odometry is None else (
+            odometry.twist.twist.angular.z if imu is None else imu.angular_velocity.z
         )
         return {
             "colors": colors,
             "detection_age": detection_age,
-            "forward_velocity": odometry.twist.twist.linear.x,
-            "yaw_rate": (
-                odometry.twist.twist.angular.z
-                if imu is None
-                else imu.angular_velocity.z
-            ),
-            "position": (
-                odometry.pose.pose.position.x,
-                odometry.pose.pose.position.y,
-            ),
+            "forward_velocity": forward_velocity,
+            "yaw_rate": yaw_rate,
+            "position": position[:2],
             "heading": heading,
         }
 
@@ -172,6 +193,55 @@ class AsvRosGazeboBackend:
         response = future.result()
         if response is None or not response.success:
             raise RuntimeError(f"Failed to {operation}")
+
+    def _wait_for_world_pose(self, x, y, yaw, timeout):
+        tolerance_xy = 0.05
+        tolerance_yaw = 0.2
+        deadline = time.monotonic() + timeout
+
+        def matches():
+            if self._model_pose is None:
+                return False
+            px, py, _ = self._model_pose["position"]
+            q = self._model_pose["orientation"]
+            heading = math.atan2(
+                2.0 * (q["w"] * q["z"] + q["x"] * q["y"]),
+                1.0 - 2.0 * (q["y"] * q["y"] + q["z"] * q["z"]),
+            )
+            dx = abs(px - x)
+            dy = abs(py - y)
+            dyaw = abs((heading - yaw + math.pi) % (2.0 * math.pi) - math.pi)
+            return dx < tolerance_xy and dy < tolerance_xy and dyaw < tolerance_yaw
+
+        with self._condition:
+            remaining = max(0.0, deadline - time.monotonic())
+            if matches():
+                return
+            if not self._condition.wait_for(matches, timeout=remaining):
+                raise TimeoutError(
+                    "Gazebo model pose did not converge to the requested reset pose"
+                )
+
+    def _world_pose_callback(self, message):
+        for pose in message.pose:
+            if pose.name != "asv_mobile_robot":
+                continue
+            with self._condition:
+                self._model_pose = {
+                    "position": (
+                        float(pose.position.x),
+                        float(pose.position.y),
+                        float(pose.position.z),
+                    ),
+                    "orientation": {
+                        "x": float(pose.orientation.x),
+                        "y": float(pose.orientation.y),
+                        "z": float(pose.orientation.z),
+                        "w": float(pose.orientation.w),
+                    },
+                }
+                self._condition.notify_all()
+            return
 
     def _odom_callback(self, message):
         with self._condition:

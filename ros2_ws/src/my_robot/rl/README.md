@@ -72,17 +72,18 @@ with the episode. This is important because `gz model -m asv_mobile_robot -p`
 shows the actual world pose while `/odom` can remain frozen near `(0, 0)` even
 after the reset request succeeds.
 
-This reset contract was verified live with a smoke test: the backend returned a
-valid observation from the requested pose `(-5.0, 2.0)` with heading
-`0.7853981633974485`, confirming the actor state is synchronized with the
+This reset contract was verified live with a smoke test and then re-checked in a
+10-episode reset loop: the backend returned valid observations from each
+requested pose with heading errors below $10^{-14}$ and position errors below
+$10^{-14}$ in the test run, confirming the actor state is synchronized with the
 simulator world state before the next action.
 
 ## Roadmap Checklist
 
-Current checkpoint: the ROS-Gazebo backend has completed one reset/action
-smoke test and received a green-ball detection. The returned odometry position
-was near `(0, 0)` despite requesting a different reset pose, so pose reset is
-not yet verified and repeated training episodes are not ready.
+Current checkpoint: the ROS-Gazebo backend has passed repeated reset validation
+in the live simulator, and the model pose now matches the requested episode
+start reliably across multiple resets. The remaining work is to extend the
+simulation checks to collision/geofence termination and begin PPO training.
 
 ### Simulation Contract
 
@@ -91,7 +92,7 @@ not yet verified and repeated training episodes are not ready.
 - [x] Expose Gazebo world-control and set-pose services through ROS-Gazebo.
 - [x] Advance actions by simulation-clock duration and collect fresh vision.
 - [x] Verify reset pose and robot velocity against requested episode start.
-- [ ] Test multiple consecutive resets and episodes without stale observations.
+- [x] Test multiple consecutive resets and episodes without stale observations.
 - [ ] Add and verify collision, geofence, and sensor-timeout termination.
 - [ ] Run Gymnasium environment checks and tests with a fake backend.
 

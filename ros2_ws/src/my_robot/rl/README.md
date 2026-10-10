@@ -1,4 +1,4 @@
-# Reinforcement Learning Foundation
+# Reinforcement Learning
 
 The initial RL contract is a camera-based target-approach task. It deliberately
 uses no LiDAR and does not depend on simulator-only world coordinates.
@@ -17,9 +17,39 @@ The reward helper encourages increasing apparent target size and centering the
 target while applying small time and control-effort penalties. The apparent
 area is only a relative distance cue; it is not a calibrated range measurement.
 
-The next implementation step is a Gymnasium environment adapter with
-deterministic Gazebo stepping and episode reset, followed by a PPO training
-entry point. Those pieces are not included yet: Gymnasium and Stable-Baselines3
-are not installed in the current Python environment, and the simulator launch
-does not yet expose an RL reset/step interface. During training, the waypoint
-controller must not publish to `/cmd_vel` at the same time as the policy.
+The Gymnasium adapter uses Gazebo's paused `ControlWorld` service to advance a
+fixed number of simulation steps per action. It resets model state and places
+the robot near a green ball, facing it. No simulator-only pose is passed to the
+policy. The task currently ends when the target's apparent area crosses a
+threshold or the episode reaches its step limit; collision termination is not
+implemented.
+
+Install the training dependencies in the Python environment used by ROS 2:
+
+```bash
+python3 -m pip install -r ros2_ws/src/my_robot/rl/requirements.txt
+```
+
+Build the package, then start the simulator with the waypoint controller
+disabled. The backend pauses the world after connecting to its control service:
+
+```bash
+cd ros2_ws
+source /opt/ros/jazzy/setup.bash
+colcon build --packages-select my_robot
+source install/setup.bash
+ros2 launch my_robot asv_gazebo.launch.py enable_mission_controller:=false
+```
+
+In another sourced terminal, run training:
+
+```bash
+cd ros2_ws
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+python3 -m asv_rl.train_ppo --total-timesteps 100000
+```
+
+The robot publishes `/cmd_vel` exclusively from the policy during this launch.
+Gymnasium and Stable-Baselines3 are optional training dependencies and are not
+installed automatically by the ROS package build.

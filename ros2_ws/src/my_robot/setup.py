@@ -8,7 +8,7 @@ package_name = "my_robot"
 setup(
     name=package_name,
     version="0.1.0",
-    packages=[],
+    packages=["asv_rl"],
     py_modules=["asv_mission_controller", "asv_vision", "asv_rl_core"],
     data_files=[
         (
@@ -26,6 +26,10 @@ setup(
         ),
         (os.path.join("share", package_name, "launch"), glob("launch/*.launch.py")),
         (os.path.join("share", package_name, "worlds"), glob("worlds/*.world")),
+        (
+            os.path.join("share", package_name, "rl"),
+            glob("rl/*.md") + glob("rl/*.txt"),
+        ),
     ],
     install_requires=["setuptools"],
     entry_points={

@@ -1,5 +1,6 @@
 import unittest
 
+from asv_rl.gym_env import AsvApproachEnv
 from asv_rl_core import (
     OBSERVATION_FIELDS,
     AsvObservationBuilder,
@@ -43,6 +44,59 @@ class AsvObservationBuilderTest(unittest.TestCase):
             calculate_reward(0.1, observation, (0.2, 0.0), terminal_reward=10.0),
             reward + 10.0,
         )
+
+
+class AsvApproachEnvTerminationTest(unittest.TestCase):
+    def test_terminates_on_geofence_violation_and_sensor_timeout(self):
+        class FakeBackend:
+            def reset(self, pose, frame_skip):
+                return {
+                    "colors": {"green": [{"x": 0.1, "area": 0.25}]},
+                    "detection_age": 0.05,
+                    "forward_velocity": 0.0,
+                    "yaw_rate": 0.0,
+                    "position": (35.0, 0.0),
+                    "heading": 0.0,
+                }
+
+            def step(self, linear_velocity, angular_velocity, frame_skip):
+                return {
+                    "colors": {"green": [{"x": 0.1, "area": 0.25}]},
+                    "detection_age": 0.05,
+                    "forward_velocity": 0.0,
+                    "yaw_rate": 0.0,
+                    "position": (35.0, 0.0),
+                    "heading": 0.0,
+                }
+
+            def close(self):
+                pass
+
+        env = AsvApproachEnv(backend=FakeBackend(), frame_skip=1, max_episode_steps=5)
+        env.reset()
+        _, _, terminated, truncated, info = env.step((0.0, 0.0))
+        self.assertTrue(terminated)
+        self.assertFalse(truncated)
+        self.assertEqual(info["termination_reason"], "collision")
+        self.assertTrue(info["geofence_violation"])
+
+        class StaleSensorBackend(FakeBackend):
+            def step(self, linear_velocity, angular_velocity, frame_skip):
+                return {
+                    "colors": {"green": [{"x": 0.1, "area": 0.25}]},
+                    "detection_age": 2.0,
+                    "forward_velocity": 0.0,
+                    "yaw_rate": 0.0,
+                    "position": (0.0, 0.0),
+                    "heading": 0.0,
+                }
+
+        env = AsvApproachEnv(backend=StaleSensorBackend(), frame_skip=1, max_episode_steps=5)
+        env.reset()
+        _, _, terminated, truncated, info = env.step((0.0, 0.0))
+        self.assertTrue(terminated)
+        self.assertEqual(info["termination_reason"], "sensor_timeout")
+        self.assertFalse(truncated)
 
 
 if __name__ == "__main__":

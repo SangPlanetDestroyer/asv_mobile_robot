@@ -3,9 +3,14 @@ from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription, SetEnvironmentVariable
+from launch.actions import (
+    DeclareLaunchArgument,
+    IncludeLaunchDescription,
+    SetEnvironmentVariable,
+)
+from launch.conditions import UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import PathJoinSubstitution
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
@@ -17,6 +22,7 @@ def generate_launch_description():
     world_path = package_share / "worlds" / "asv_field.world"
 
     robot_description = urdf_path.read_text(encoding="utf-8")
+    enable_mission_controller = LaunchConfiguration("enable_mission_controller")
     gazebo_resource_path = SetEnvironmentVariable(
         name="GZ_SIM_RESOURCE_PATH",
         value=(
@@ -68,6 +74,9 @@ def generate_launch_description():
         name="asv_mission_controller",
         output="screen",
         parameters=[{"use_sim_time": True}],
+        condition=UnlessCondition(
+            PythonExpression(["'", enable_mission_controller, "' == 'false'"])
+        ),
     )
 
     vision_node = Node(
@@ -92,6 +101,14 @@ def generate_launch_description():
             "camera_info_bridge",
             "/camera/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo",
         ),
+        (
+            "world_control_bridge",
+            "/world/asv_field/control@ros_gz_interfaces/srv/ControlWorld",
+        ),
+        (
+            "set_entity_pose_bridge",
+            "/world/asv_field/set_pose@ros_gz_interfaces/srv/SetEntityPose",
+        ),
     ]
 
     bridge_nodes = [
@@ -107,6 +124,7 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
+            DeclareLaunchArgument("enable_mission_controller", default_value="true"),
             gazebo_resource_path,
             gz_sim,
             robot_state_publisher,

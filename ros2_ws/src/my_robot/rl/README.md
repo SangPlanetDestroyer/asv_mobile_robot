@@ -17,12 +17,14 @@ The reward helper encourages increasing apparent target size and centering the
 target while applying small time and control-effort penalties. The apparent
 area is only a relative distance cue; it is not a calibrated range measurement.
 
-The Gymnasium adapter uses Gazebo's paused `ControlWorld` service to advance a
-fixed number of simulation steps per action. It resets model state and places
-the robot near a green ball, facing it. No simulator-only pose is passed to the
-policy. The task currently ends when the target's apparent area crosses a
-threshold or the episode reaches its step limit; collision termination is not
-implemented.
+The Gymnasium adapter uses Gazebo's `ControlWorld` service and `/clock` to run
+each action for a fixed simulated duration, then pauses and waits for fresh
+odometry and camera detections. Paused multi-step control advances physics but
+does not reliably produce the sensor snapshots this task needs. Reset restores
+model state and places the robot near a green ball, facing it. No simulator-only
+pose is passed to the policy. The task currently ends when the target's apparent
+area crosses a threshold or the episode reaches its step limit; collision
+termination is not implemented.
 
 Install the training dependencies in the Python environment used by ROS 2:
 

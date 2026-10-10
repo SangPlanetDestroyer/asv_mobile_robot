@@ -12,14 +12,16 @@ from rclpy.node import Node
 from rclpy.parameter import Parameter
 from ros_gz_interfaces.msg import Entity
 from ros_gz_interfaces.srv import ControlWorld, SetEntityPose
+from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import Imu
 from std_msgs.msg import String
 
 
 class AsvRosGazeboBackend:
-    def __init__(self, service_timeout=10.0, sensor_timeout=5.0):
+    def __init__(self, service_timeout=10.0, sensor_timeout=5.0, step_size=0.001):
         self.service_timeout = service_timeout
         self.sensor_timeout = sensor_timeout
+        self.step_size = step_size
         self._owns_rclpy = not rclpy.ok()
         if self._owns_rclpy:
             rclpy.init()
@@ -33,8 +35,10 @@ class AsvRosGazeboBackend:
         self._imu = None
         self._vision = None
         self._odom_sequence = 0
+        self._sim_time = 0.0
 
         self.cmd_publisher = self.node.create_publisher(Twist, "/cmd_vel", 10)
+        self.node.create_subscription(Clock, "/clock", self._clock_callback, 10)
         self.node.create_subscription(Odometry, "/odom", self._odom_callback, 10)
         self.node.create_subscription(Imu, "/imu", self._imu_callback, 10)
         self.node.create_subscription(
@@ -53,6 +57,14 @@ class AsvRosGazeboBackend:
         self._spin_thread.start()
         self._wait_for_service(self.control_client, "world control")
         self._wait_for_service(self.pose_client, "set entity pose")
+        with self._condition:
+            ready = self._condition.wait_for(
+                lambda: self._sim_time > 0.0 and self._odom is not None,
+                timeout=self.sensor_timeout,
+            )
+        if not ready:
+            self.close()
+            raise TimeoutError("Gazebo did not publish clock and odometry")
         pause_request = ControlWorld.Request()
         pause_request.world_control.pause = True
         self._call(self.control_client, pause_request, "pause Gazebo world")
@@ -75,40 +87,47 @@ class AsvRosGazeboBackend:
         return self.step(0.0, 0.0, frame_skip)
 
     def step(self, linear_velocity, angular_velocity, frame_skip):
+        with self._condition:
+            starting_time = self._sim_time
+            starting_sequence = self._odom_sequence
+
         command = Twist()
         command.linear.x = float(linear_velocity)
         command.angular.z = float(angular_velocity)
         self.cmd_publisher.publish(command)
 
-        with self._condition:
-            starting_sequence = self._odom_sequence
+        run_request = ControlWorld.Request()
+        run_request.world_control.pause = False
+        self._call(self.control_client, run_request, "start Gazebo action interval")
 
-        request = ControlWorld.Request()
-        request.world_control.pause = True
-        request.world_control.step = True
-        request.world_control.multi_step = int(frame_skip)
-        self._call(self.control_client, request, "step Gazebo world")
-
+        target_time = starting_time + int(frame_skip) * self.step_size
         with self._condition:
-            updated = self._condition.wait_for(
-                lambda: self._odom_sequence > starting_sequence,
+            advanced = self._condition.wait_for(
+                lambda: self._sim_time >= target_time,
                 timeout=self.sensor_timeout,
             )
-            if not updated:
-                raise TimeoutError("No odometry received after stepping Gazebo")
+        pause_request = ControlWorld.Request()
+        pause_request.world_control.pause = True
+        self._call(self.control_client, pause_request, "pause after Gazebo action interval")
+        if not advanced:
+            raise TimeoutError("Gazebo clock did not advance for the action interval")
+
+        with self._condition:
+            sensors_updated = self._condition.wait_for(
+                lambda: self._odom_sequence > starting_sequence
+                and self._vision is not None
+                and self._vision["stamp"] > starting_time,
+                timeout=self.sensor_timeout,
+            )
+            if not sensors_updated:
+                raise TimeoutError("No fresh odometry and vision after action interval")
             odometry = self._odom
             imu = self._imu
             vision = self._vision
+            current_time = self._sim_time
 
-        if imu is None:
-            raise TimeoutError("No IMU data received from Gazebo")
-        if vision is None:
-            colors = {}
-            detection_age = math.inf
-        else:
-            colors = vision["colors"]
-            now = self.node.get_clock().now().nanoseconds / 1e9
-            detection_age = max(0.0, now - vision["stamp"])
+        colors = vision["colors"]
+        detection_age = max(0.0, current_time - vision["stamp"])
 
         orientation = odometry.pose.pose.orientation
         heading = math.atan2(
@@ -120,7 +139,11 @@ class AsvRosGazeboBackend:
             "colors": colors,
             "detection_age": detection_age,
             "forward_velocity": odometry.twist.twist.linear.x,
-            "yaw_rate": imu.angular_velocity.z,
+            "yaw_rate": (
+                odometry.twist.twist.angular.z
+                if imu is None
+                else imu.angular_velocity.z
+            ),
             "position": (
                 odometry.pose.pose.position.x,
                 odometry.pose.pose.position.y,
@@ -154,6 +177,13 @@ class AsvRosGazeboBackend:
         with self._condition:
             self._odom = message
             self._odom_sequence += 1
+            self._condition.notify_all()
+
+    def _clock_callback(self, message):
+        with self._condition:
+            self._sim_time = (
+                message.clock.sec + message.clock.nanosec / 1e9
+            )
             self._condition.notify_all()
 
     def _imu_callback(self, message):

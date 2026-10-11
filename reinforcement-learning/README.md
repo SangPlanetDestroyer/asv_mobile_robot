@@ -20,6 +20,15 @@ a fixed nine-value observation:
 8. Normalized yaw rate.
 9. Fraction of gates already completed.
 
+The vision node now proposes circle candidates from color-mask edges. Hough
+circle fitting can recover multiple same-color balls from one merged contour or
+fit a ball from a visible arc. Each candidate includes radius, visible-edge
+fraction, confidence, bearing, and an approximate range. Range uses the camera
+horizontal FOV and the known sphere diameter (`0.70 m` for red/green buoys,
+`0.60 m` for blue docking balls): `range ~= focal_length_px * diameter_m /
+diameter_px`. This is a pinhole-camera estimate and should be treated as rough
+when a ball is heavily occluded or near the image edge.
+
 The reward encourages centering the current gap, approaching it, and steering
 toward its midpoint. A checkpoint bonus is awarded once when the pair is
 centered and reaches the bottom region of the image; the environment waits for
@@ -180,6 +189,20 @@ new gate-pass image thresholds still need live validation before PPO training.
 
 ## Experiment Log
 
+### 2026-10-11: Recreate left-lane Gazebo world
+
+- Stopped the old Gazebo server/launch and standalone vision node, then created
+  a fresh world from the installed `asv_field.world` with mission control off.
+  Reused `ROS_DOMAIN_ID=61` and `GZ_PARTITION=asv_left_calibration` and reopened
+  the GUI-only client.
+- Fresh Gazebo pose confirmed the left start at `(-4.47, -10.9994)` with the
+  launch heading. No motion command was sent.
+- The rebuilt circle detector published 5 red and 6 green candidates in the
+  initial camera view. The nearest red/green candidates estimated ranges of
+  `5.614 m` and `5.634 m`, respectively; no blue candidates were visible.
+- Outcome: world recreation, spawn, GUI, and detector startup passed. This is
+  the clean starting state for the next forward-only camera run.
+
 ### 2026-10-11: Ordered camera-gate reward
 
 - Replaced the single-blue-blob observation with red/green pair matching. Gate
@@ -203,6 +226,32 @@ new gate-pass image thresholds still need live validation before PPO training.
   checkpoint state pass unit tests. No live rollout or PPO training was run;
   image thresholds and cooldown need camera validation before training.
 
+### 2026-10-11: Overlapping-ball circle fitting
+
+- Replaced single connected-color-blob geometry with Hough circle candidates,
+  validated by the visible fraction of the circumference. Nearly circular
+  contours provide a fallback; merged irregular contours are not emitted as a
+  single oversized ball.
+- Each circle reports pixel radius/diameter, image bearing, visible fraction,
+  confidence, and approximate monocular range based on the known ball diameter.
+  Red/green gate pairing prioritizes consistent estimated ranges and selects the
+  nearest pair, with area used as a fallback.
+- Edge support uses Canny boundaries dilated by 5 px; candidates need at least
+  `0.38` of their circumference supported by a color-mask edge. This rejects
+  Hough fits inside a solid colored blob while retaining partial arcs.
+- Synthetic regression tests recover two same-color overlapping circles, reject
+  internal circles from one solid ball, and fit a circle with approximately 43%
+  visible edge; all 13 RL/vision tests pass. A live stationary view produced 3
+  green candidates after edge filtering, down from 9 before the filter.
+- Live stationary frame after the forward-only run produced three green
+  candidates with estimated ranges `1.982 m`, `4.756 m`, and `13.475 m`, and no
+  duplicate internal fits. Red and blue were absent in this final view because
+  the robot had already passed the first pair. The overlay and full candidate
+  JSON are ignored local artifacts under `data/camera_calibration/`.
+- Outcome: overlap/arc detection works on synthetic masks and the live camera
+  emits a plausible count for visible balls. Range has only been compared with
+  SDF labels, not a measured ruler reference.
+
 ### 2026-10-11: Left-lane forward-only camera capture
 
 - Stopped all old Gazebo sessions and launched a clean server/GUI pair with
@@ -224,6 +273,30 @@ m/s`, `angular.z=0`. The recorder stopped after 85 simulated seconds at
 - Outcome: initial pair was visible and the forward-only crossing was completed
   without turning; crossing detection needs recalibration. This single run is
   evidence to inspect, not enough to set a final threshold or train PPO.
+
+### 2026-10-11: Range-first gate analysis
+
+- Reanalyzed `left_gate_circles_20261011_163413.csv` with the corrected
+  range-first pair selector. At the first frame it selected a centered gate at
+  bearing `-0.0719`; the red/green circle ranges were `5.557/5.426 m`, while
+  SDF distances to those buoy centers were `5.790/5.649 m`.
+- Across 670 frames the gate was visible in 537. Selected bearing ranged
+  `-0.5912` to `-0.0662`; selected vertical image coordinate stayed between
+  `-0.3575` and `-0.1225`. No frame met the existing `y >= 0.75` checkpoint
+  condition, although the world pose moved from `y=-10.998` to `y=-4.448` and
+  passed the first buoy pair at about `y=-5.35`.
+- Median absolute circle-range error against SDF center distances was `0.443 m`
+  for red and `0.222 m` for green; p90 errors were `3.031/2.918 m`, showing
+  degradation when balls clip or disappear near passage. These are geometric
+  simulation comparisons, not tape-measured camera calibration.
+- The recorder stored `center_px` and radius but omitted normalized `x`, `y`,
+  and area; those were reconstructed for this offline analysis. New recordings
+  should store them directly. The summary is in the ignored
+  `data/camera_calibration/left_gate_range_analysis_20261011.json`.
+- Outcome: range-first pairing selects the correct near gate initially, but the
+  vertical checkpoint threshold is invalid for this camera view. Do not tune a
+  replacement from this one run or start PPO; crossing needs a temporal
+  near-range/occlusion rule and another controlled pass for validation.
 
 ### 2026-10-11: Zig-zag buoy colors by wall distance
 

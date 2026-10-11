@@ -9,6 +9,8 @@ from gymnasium import spaces
 from asv_rl_core import AsvObservationBuilder, calculate_reward
 from asv_rl.asv_ros_backend import AsvRosGazeboBackend
 
+TARGET_CENTERING_YAW_OFFSET = -0.5
+
 
 class AsvApproachEnv(gym.Env):
     metadata = {"render_modes": []}
@@ -54,7 +56,12 @@ class AsvApproachEnv(gym.Env):
         x = float(options.get("x", -17.35 + self.np_random.uniform(-0.4, 0.4)))
         y = float(options.get("y", 5.8 + self.np_random.uniform(-0.3, 0.3)))
         yaw = float(
-            options.get("yaw", math.pi / 2.0 + self.np_random.uniform(-0.15, 0.15))
+            options.get(
+                "yaw",
+                math.pi / 2.0
+                + TARGET_CENTERING_YAW_OFFSET
+                + self.np_random.uniform(-0.15, 0.15),
+            )
         )
         self.elapsed_steps = 0
         self.termination_reason = None

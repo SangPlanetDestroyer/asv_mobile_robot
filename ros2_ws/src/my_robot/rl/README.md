@@ -82,6 +82,11 @@ pose, odometry, and vision samples before returning. The earlier apparent
 no-op was caused by checking the pose before advancing the paused world and by
 testing with a launch environment that did not expose Gazebo Transport services.
 
+The randomized reset heading includes a camera-centering bias of `-0.5 rad`.
+Across ten seeded starts, the target was visible in all ten, with normalized
+initial bearings between `-0.273` and `0.316`. A five-step forward-action
+rollout kept the target visible while its apparent area and reward increased.
+
 ## Validated Achievements
 
 The RL stack has now passed the key end-to-end checks needed before longer PPO
@@ -89,6 +94,8 @@ training runs:
 
 - Reset stability: ten consecutive live resets through the standardized runner
   matched the requested pose within `0.00385 m` and `3.3e-8 rad` maximum errors.
+- Initial visibility: ten seeded reset starts all detected the target after
+  calibrating the initial heading; a short forward rollout retained visibility.
 - PPO smoke test: a short PPO training loop completed successfully in the live
   simulator environment without runtime crashes.
 - Reward and stability check: the short evaluation loop produced a mean reward of
@@ -106,9 +113,10 @@ iterations.
 ## Roadmap Checklist
 
 Current checkpoint: live reset stability is verified across ten varied starts
-through the WARP-safe runner, and each action waits for fresh pose, odometry, and
-vision data. PPO has passed a short smoke test; robustness variation and longer
-training/evaluation remain.
+through the WARP-safe runner; ten seeded starts see the target, and action steps
+wait for fresh pose, odometry, and vision data. A short forward rollout is stable.
+PPO has passed a smoke test; robustness variation and longer training/evaluation
+remain.
 
 ### Simulation Contract
 
@@ -119,6 +127,8 @@ training/evaluation remain.
 - [x] Verify reset pose and robot velocity against requested episode start
   using fresh world-pose samples in the live simulator.
 - [x] Test multiple consecutive resets and episodes without stale observations.
+- [x] Calibrate reset heading and verify initial target visibility across seeded
+  starts.
 - [x] Add and verify geofence and sensor-timeout termination. Physical collision
   detection is not implemented.
 - [x] Run Gymnasium environment checks and tests with a fake backend.

@@ -1,5 +1,6 @@
-import unittest
+import math
 import threading
+import unittest
 
 from asv_rl.asv_ros_backend import AsvRosGazeboBackend
 from asv_rl.gym_env import AsvApproachEnv
@@ -99,6 +100,30 @@ class AsvApproachEnvTerminationTest(unittest.TestCase):
         self.assertTrue(terminated)
         self.assertEqual(info["termination_reason"], "sensor_timeout")
         self.assertFalse(truncated)
+
+
+class AsvApproachEnvResetTest(unittest.TestCase):
+    def test_random_start_yaw_uses_camera_centering_offset(self):
+        class PoseCaptureBackend:
+            def reset(self, pose, frame_skip):
+                self.pose = pose
+                return {
+                    "colors": {},
+                    "detection_age": 0.0,
+                    "forward_velocity": 0.0,
+                    "yaw_rate": 0.0,
+                    "position": (pose["x"], pose["y"]),
+                    "heading": pose["yaw"],
+                }
+
+            def close(self):
+                pass
+
+        backend = PoseCaptureBackend()
+        env = AsvApproachEnv(backend=backend)
+        env.reset(seed=7)
+        expected_heading = math.pi / 2.0 - 0.5
+        self.assertAlmostEqual(backend.pose["yaw"], expected_heading, delta=0.15)
 
 
 class AsvRosGazeboBackendPoseTest(unittest.TestCase):

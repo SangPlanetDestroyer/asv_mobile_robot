@@ -9,7 +9,8 @@ from gymnasium import spaces
 from asv_rl_core import AsvObservationBuilder, calculate_reward
 from asv_rl.asv_ros_backend import AsvRosGazeboBackend
 
-TARGET_CENTERING_YAW_OFFSET = -0.5
+DEFAULT_START_XY = (-4.47, -11.0)
+DEFAULT_START_YAW = 1.5708
 
 
 class AsvApproachEnv(gym.Env):
@@ -35,7 +36,7 @@ class AsvApproachEnv(gym.Env):
         self.max_angular_velocity = max_angular_velocity
         self.geofence = geofence
         self.sensor_timeout = sensor_timeout
-        self.observation_builder = AsvObservationBuilder(target_color="green")
+        self.observation_builder = AsvObservationBuilder(target_color="blue")
         self.elapsed_steps = 0
         self.termination_reason = None
 
@@ -53,16 +54,9 @@ class AsvApproachEnv(gym.Env):
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
         options = options or {}
-        x = float(options.get("x", -17.35 + self.np_random.uniform(-0.4, 0.4)))
-        y = float(options.get("y", 5.8 + self.np_random.uniform(-0.3, 0.3)))
-        yaw = float(
-            options.get(
-                "yaw",
-                math.pi / 2.0
-                + TARGET_CENTERING_YAW_OFFSET
-                + self.np_random.uniform(-0.15, 0.15),
-            )
-        )
+        x = float(options.get("x", DEFAULT_START_XY[0]))
+        y = float(options.get("y", DEFAULT_START_XY[1]))
+        yaw = float(options.get("yaw", DEFAULT_START_YAW))
         self.elapsed_steps = 0
         self.termination_reason = None
         self.observation_builder.reset()

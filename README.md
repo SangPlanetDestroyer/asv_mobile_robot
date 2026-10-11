@@ -28,6 +28,10 @@ static, sedangkan enam tanda persegi panjang dibuat sebagai box static. Semua
 objek memiliki collision dan diposisikan mengikuti skala gambar pada bidang.
 Di sekeliling dua lapangan terdapat lima segmen tembok coklat: dua segmen
 horizontal, dua dinding luar, dan satu dinding tengah yang dipakai bersama.
+Garis hitam pada gambar adalah lintasan navigasi, bukan garis atau dinding fisik,
+sehingga tidak dibuat sebagai geometri Gazebo. Waypoint default controller
+mengikuti loop di lapangan kiri dari area dock dan kembali ke dock yang sama;
+lapangan kanan merupakan layout cermin dan tidak dipilih oleh controller default.
 
 Jalankan dari root repository; runner akan memuat ROS 2 Jazzy dan konfigurasi
 network lokalnya sendiri:

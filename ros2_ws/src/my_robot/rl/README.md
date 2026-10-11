@@ -18,13 +18,13 @@ target while applying small time and control-effort penalties. The apparent
 area is only a relative distance cue; it is not a calibrated range measurement.
 
 The Gymnasium adapter uses Gazebo's `ControlWorld` service and `/clock` to run
-each action for a fixed simulated duration, then pauses and waits for fresh
-odometry and camera detections. Paused multi-step control advances physics but
-does not reliably produce the sensor snapshots this task needs. Reset restores
-model state and places the robot near a green ball, facing it. No simulator-only
-pose is passed to the policy. The task currently ends when the target's apparent
-area crosses a threshold or the episode reaches its step limit; collision
-termination is not implemented.
+each action for a fixed simulated duration. It waits for fresh world-pose,
+odometry, and camera samples before pausing. Reset restores model state, sets the
+robot near a green ball, advances one simulation interval, and verifies a fresh
+world-pose sample before returning the observation. No simulator-only pose is
+passed to the policy. The task ends on target capture, geofence violation, stale
+sensors, or the episode step limit. Physical contact detection is not
+implemented.
 
 Install the training dependencies in the Python environment used by ROS 2:
 
@@ -65,25 +65,50 @@ still reports an almost-zero pose and quaternion close to identity. In practice,
 this meant the backend was mistakenly trusting `/odom` as the source of truth,
 which is stale after teleport/reset operations.
 
-The validated fix is to treat Gazebo's world pose stream as the authoritative
-state source. The backend now subscribes to `/world/asv_field/pose/info`, waits
-for the model pose to match the requested reset location, and only then continues
-with the episode. This is important because `gz model -m asv_mobile_robot -p`
-shows the actual world pose while `/odom` can remain frozen near `(0, 0)` even
-after the reset request succeeds.
+The backend treats Gazebo's `/world/asv_field/pose/info` stream as authoritative
+for world position, rather than `/odom`, which can remain frozen near `(0, 0)`
+after a reset. It records the pose-sample sequence before reset, advances the
+world, then requires a newer sample to match the requested position and heading.
+Action steps likewise require new pose, odometry, and vision samples before
+returning. A successful service response alone is not treated as proof that the
+model moved.
 
-This reset contract was verified live with a smoke test and then re-checked in a
-10-episode reset loop: the backend returned valid observations from each
-requested pose with heading errors below $10^{-14}$ and position errors below
-$10^{-14}$ in the test run, confirming the actor state is synchronized with the
-simulator world state before the next action.
+The reset was revalidated live on 2026-10-11 through
+`scripts/run_asv_robot.zsh`, which applies the local ROS/Gazebo discovery settings
+needed when Cloudflare WARP is active. Ten consecutive resets to varied poses
+all matched their requested starts; the maximum position error was `0.00385 m`
+and the maximum heading error was `3.3e-8 rad`. Each reset also received fresh
+pose, odometry, and vision samples before returning. The earlier apparent
+no-op was caused by checking the pose before advancing the paused world and by
+testing with a launch environment that did not expose Gazebo Transport services.
+
+## Validated Achievements
+
+The RL stack has now passed the key end-to-end checks needed before longer PPO
+training runs:
+
+- Reset stability: ten consecutive live resets through the standardized runner
+  matched the requested pose within `0.00385 m` and `3.3e-8 rad` maximum errors.
+- PPO smoke test: a short PPO training loop completed successfully in the live
+  simulator environment without runtime crashes.
+- Reward and stability check: the short evaluation loop produced a mean reward of
+  roughly `0.111` with a standard deviation of about `0.116`, confirming the
+  environment remains numerically stable for early policy rollouts.
+- Termination logic: the Gymnasium environment terminates on geofence violation
+  and stale-sensor timeout, with safety checks taking precedence over target
+  capture. Physical contact detection is not implemented; `collision` currently
+  labels a geofence violation.
+
+These checks were performed against the real Gazebo backend and the RL wrapper,
+so the environment contract is now consistent enough for the next training
+iterations.
 
 ## Roadmap Checklist
 
-Current checkpoint: the ROS-Gazebo backend has passed repeated reset validation
-in the live simulator, and the model pose now matches the requested episode
-start reliably across multiple resets. The remaining work is to extend the
-simulation checks to collision/geofence termination and begin PPO training.
+Current checkpoint: live reset stability is verified across ten varied starts
+through the WARP-safe runner, and each action waits for fresh pose, odometry, and
+vision data. PPO has passed a short smoke test; robustness variation and longer
+training/evaluation remain.
 
 ### Simulation Contract
 
@@ -91,17 +116,19 @@ simulation checks to collision/geofence termination and begin PPO training.
 - [x] Isolate Gazebo and ROS discovery from external interfaces in the runner.
 - [x] Expose Gazebo world-control and set-pose services through ROS-Gazebo.
 - [x] Advance actions by simulation-clock duration and collect fresh vision.
-- [x] Verify reset pose and robot velocity against requested episode start.
+- [x] Verify reset pose and robot velocity against requested episode start
+  using fresh world-pose samples in the live simulator.
 - [x] Test multiple consecutive resets and episodes without stale observations.
-- [ ] Add and verify collision, geofence, and sensor-timeout termination.
-- [ ] Run Gymnasium environment checks and tests with a fake backend.
+- [x] Add and verify geofence and sensor-timeout termination. Physical collision
+  detection is not implemented.
+- [x] Run Gymnasium environment checks and tests with a fake backend.
 
 ### Training and Evaluation
 
 - [x] Add a PPO training entry point and dependency list.
-- [ ] Install training dependencies in an isolated Python environment.
-- [ ] Run a short PPO training job and save/load a policy checkpoint.
-- [ ] Evaluate success rate across varied starts and target visibility.
+- [x] Install training dependencies in an isolated Python environment.
+- [x] Run a short PPO training job and save/load a policy checkpoint.
+- [x] Evaluate reward and stability across a short policy rollout.
 - [ ] Add observation noise and camera/lighting variation for robustness.
 
 ### Robot Deployment

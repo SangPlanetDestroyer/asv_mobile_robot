@@ -89,5 +89,15 @@ def calculate_reward(previous_area, observation, action, terminal_reward=0.0):
     visible, bearing, area = observation[:3]
     area_progress = area - previous_area if visible else 0.0
     alignment = 0.02 * (1.0 - abs(bearing)) if visible else 0.0
+    steering = -0.02 * bearing * action[1] if visible else 0.0
+    forward_progress = 0.02 * max(action[0], 0.0) * (1.0 - abs(bearing)) if visible else 0.0
     effort = 0.005 * (abs(action[0]) + abs(action[1]) / 2.0)
-    return 8.0 * area_progress + alignment - effort - 0.01 + terminal_reward
+    return (
+        8.0 * area_progress
+        + alignment
+        + steering
+        + forward_progress
+        - effort
+        - 0.01
+        + terminal_reward
+    )

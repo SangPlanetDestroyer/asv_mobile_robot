@@ -12,6 +12,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--total-timesteps", type=int, default=100_000)
     parser.add_argument("--output", default="models/asv_approach")
+    parser.add_argument("--device", default="cpu")
     args = parser.parse_args()
 
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
@@ -23,7 +24,7 @@ def main():
             verbose=1,
             n_steps=512,
             batch_size=64,
-            device="auto",
+            device=args.device,
         )
         model.learn(total_timesteps=args.total_timesteps)
         model.save(args.output)

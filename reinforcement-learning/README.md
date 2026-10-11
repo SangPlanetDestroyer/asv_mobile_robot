@@ -39,7 +39,8 @@ camera-image heuristic; physical buoy contact detection is not implemented.
 Install the training dependencies in the Python environment used by ROS 2:
 
 ```bash
-python3 -m pip install -r ros2_ws/src/my_robot/rl/requirements.txt
+python3 -m pip install -r reinforcement-learning/requirements.txt
+python3 -m pip install -e reinforcement-learning
 ```
 
 Build the package, then start the simulator with the waypoint controller

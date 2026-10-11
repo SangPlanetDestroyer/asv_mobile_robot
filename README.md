@@ -75,6 +75,7 @@ sudo apt install ros-jazzy-ros2launch
 
 Topic kamera yang tersedia adalah `/camera/image_raw` dan
 `/camera/camera_info`. Robot menerima perintah gerak melalui `/cmd_vel`.
+Eksperimen reinforcement learning dipisahkan di `reinforcement-learning/`.
 
 Jika GUI masih kosong setelah percobaan sebelumnya, jalankan kembali dengan
 script yang sama:

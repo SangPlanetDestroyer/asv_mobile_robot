@@ -27,12 +27,14 @@ class AsvObservationBuilder:
         max_angular_velocity=2.0,
         max_pair_vertical_delta=0.25,
         min_pair_width=0.04,
+        max_pair_range_delta_m=1.0,
     ):
         self.max_detection_age = max_detection_age
         self.max_linear_velocity = max_linear_velocity
         self.max_angular_velocity = max_angular_velocity
         self.max_pair_vertical_delta = max_pair_vertical_delta
         self.min_pair_width = min_pair_width
+        self.max_pair_range_delta_m = max_pair_range_delta_m
         self.previous_gate_area = 0.0
 
     def reset(self):
@@ -107,18 +109,38 @@ class AsvObservationBuilder:
                 width = abs(red["x"] - green["x"])
                 if vertical_delta > self.max_pair_vertical_delta or width < self.min_pair_width:
                     continue
+                both_ranges_known = (
+                    red["estimated_range_m"] is not None
+                    and green["estimated_range_m"] is not None
+                )
+                if both_ranges_known:
+                    range_delta = abs(red["estimated_range_m"] - green["estimated_range_m"])
+                    if range_delta > self.max_pair_range_delta_m:
+                        continue
+                    mean_range = (red["estimated_range_m"] + green["estimated_range_m"]) / 2.0
+                else:
+                    range_delta = float("inf")
+                    mean_range = float("inf")
                 midpoint_x = (red["x"] + green["x"]) / 2.0
                 midpoint_y = (red["y"] + green["y"]) / 2.0
-                proximity_score = (
-                    midpoint_y
-                    - 0.1 * abs(midpoint_x)
-                    - 0.5 * vertical_delta
-                    + 0.25 * (red["area"] + green["area"])
+                confidence = (red["confidence"] + green["confidence"]) / 2.0
+                candidates.append(
+                    (
+                        not both_ranges_known,
+                        mean_range,
+                        -(red["area"] + green["area"]),
+                        vertical_delta,
+                        abs(midpoint_x),
+                        -confidence,
+                        red,
+                        green,
+                        midpoint_y,
+                    )
                 )
-                candidates.append((proximity_score, red, green))
         if not candidates:
             return None
-        _, red, green = max(candidates, key=lambda candidate: candidate[0])
+        candidates.sort(key=lambda candidate: candidate[:6])
+        _, _, _, _, _, _, red, green, _ = candidates[0]
         return red, green
 
     @staticmethod
@@ -130,12 +152,22 @@ class AsvObservationBuilder:
                 "x": float(item["x"]),
                 "y": float(item["y"]),
                 "area": float(item["area"]),
+                "confidence": float(item.get("confidence", 1.0)),
+                "estimated_range_m": (
+                    None
+                    if item.get("estimated_range_m") is None
+                    else float(item["estimated_range_m"])
+                ),
             }
         except (KeyError, TypeError, ValueError):
             return None
         if not all(-1.0 <= detection[key] <= 1.0 for key in ("x", "y")):
             return None
         if not 0.0 <= detection["area"] <= 1.0:
+            return None
+        if not 0.0 <= detection["confidence"] <= 1.0:
+            return None
+        if detection["estimated_range_m"] is not None and detection["estimated_range_m"] <= 0.0:
             return None
         return detection
 

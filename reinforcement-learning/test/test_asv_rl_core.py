@@ -2,8 +2,12 @@ import math
 import threading
 import unittest
 
+import cv2
+import numpy as np
+
 from asv_rl.asv_ros_backend import AsvRosGazeboBackend
 from asv_rl.gym_env import AsvApproachEnv
+from asv_vision import detect_ball_circles
 from asv_rl_core import (
     OBSERVATION_FIELDS,
     AsvObservationBuilder,
@@ -64,19 +68,19 @@ class AsvObservationBuilderTest(unittest.TestCase):
         observation = builder.build(
             {
                 "red": [
-                    {"x": 0.2, "y": -0.2, "area": 0.03},
-                    {"x": -0.35, "y": 0.55, "area": 0.04},
+                    {"x": 0.2, "y": -0.2, "area": 0.03, "estimated_range_m": 4.0},
+                    {"x": -0.35, "y": 0.55, "area": 0.04, "estimated_range_m": 9.0},
                 ],
                 "green": [
-                    {"x": 0.4, "y": -0.22, "area": 0.03},
-                    {"x": -0.05, "y": 0.56, "area": 0.04},
+                    {"x": 0.4, "y": -0.22, "area": 0.03, "estimated_range_m": 4.1},
+                    {"x": -0.05, "y": 0.56, "area": 0.04, "estimated_range_m": 9.1},
                 ],
             },
             forward_velocity=0.0,
             yaw_rate=0.0,
         )
-        self.assertAlmostEqual(observation[1], -0.2)
-        self.assertAlmostEqual(observation[2], 0.555)
+        self.assertAlmostEqual(observation[1], 0.3)
+        self.assertAlmostEqual(observation[2], -0.21)
 
     def test_reward_prefers_gate_progress_and_checkpoint_completion(self):
         previous = (1.0, 0.2, 0.1, 0.08, 0.0, 0.3, 0.0, 0.0, 0.0)
@@ -254,6 +258,49 @@ class AsvGateCheckpointTest(unittest.TestCase):
         self.assertTrue(info["success"])
         self.assertEqual(info["termination_reason"], "success")
         self.assertEqual(info["gates_completed"], 3)
+
+
+class AsvBallCircleDetectionTest(unittest.TestCase):
+    def test_single_ball_does_not_create_internal_circle_hypotheses(self):
+        mask = np.zeros((240, 360), dtype=np.uint8)
+        cv2.circle(mask, (180, 120), 42, 255, -1)
+
+        detections = detect_ball_circles(mask, 360, 240, diameter_m=0.7)
+
+        self.assertEqual(len(detections), 1)
+        self.assertAlmostEqual(detections[0]["center_px"][0], 180, delta=5)
+        self.assertAlmostEqual(detections[0]["radius_px"], 42, delta=5)
+
+    def test_recovers_two_overlapping_same_color_balls_and_ranges(self):
+        mask = np.zeros((240, 360), dtype=np.uint8)
+        cv2.circle(mask, (145, 120), 42, 255, -1)
+        cv2.circle(mask, (210, 120), 42, 255, -1)
+
+        detections = detect_ball_circles(mask, 360, 240, diameter_m=0.7)
+
+        self.assertEqual(len(detections), 2)
+        detections.sort(key=lambda item: item["center_px"][0])
+        self.assertAlmostEqual(detections[0]["center_px"][0], 145, delta=5)
+        self.assertAlmostEqual(detections[1]["center_px"][0], 210, delta=5)
+        for detection in detections:
+            self.assertAlmostEqual(detection["radius_px"], 42, delta=5)
+            self.assertAlmostEqual(detection["estimated_range_m"], 2.6, delta=0.4)
+            self.assertGreater(detection["visible_fraction"], 0.65)
+
+    def test_estimates_circle_from_a_partially_visible_arc(self):
+        mask = np.zeros((240, 360), dtype=np.uint8)
+        cv2.circle(mask, (180, 120), 42, 255, -1)
+        cv2.rectangle(mask, (170, 70), (359, 170), 0, -1)
+
+        detections = detect_ball_circles(mask, 360, 240, diameter_m=0.7)
+
+        self.assertTrue(detections)
+        detection = max(detections, key=lambda item: item["visible_fraction"])
+        self.assertAlmostEqual(detection["center_px"][0], 180, delta=6)
+        self.assertAlmostEqual(detection["center_px"][1], 120, delta=6)
+        self.assertAlmostEqual(detection["radius_px"], 42, delta=6)
+        self.assertGreater(detection["visible_fraction"], 0.3)
+        self.assertGreater(detection["estimated_range_m"], 0.0)
 
 
 class AsvRosGazeboBackendPoseTest(unittest.TestCase):

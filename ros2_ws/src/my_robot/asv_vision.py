@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import json
+import math
 
 import cv2
 import numpy as np
@@ -11,13 +12,151 @@ from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
 
+def detect_ball_circles(mask, width, height, diameter_m, horizontal_fov=1.047, min_blob_area=120.0):
+    """Estimate ball circles from complete silhouettes and visible edge arcs."""
+    if width <= 0 or height <= 0 or diameter_m <= 0.0:
+        return []
+
+    focal_length_px = width / (2.0 * math.tan(horizontal_fov / 2.0))
+    minimum_radius = max(6, round(min(width, height) * 0.0125))
+    maximum_radius = max(minimum_radius + 1, round(min(width, height) * 0.45))
+    blurred = cv2.GaussianBlur(mask, (9, 9), 2.0)
+    edges = cv2.Canny(mask, 40, 120)
+    edge_support = cv2.dilate(edges, np.ones((5, 5), dtype=np.uint8))
+    hough_circles = cv2.HoughCircles(
+        blurred,
+        cv2.HOUGH_GRADIENT,
+        dp=1.2,
+        minDist=max(16, round(min(width, height) * 0.035)),
+        param1=100,
+        param2=22,
+        minRadius=minimum_radius,
+        maxRadius=maximum_radius,
+    )
+
+    candidates = []
+    if hough_circles is not None:
+        for center_x, center_y, radius in hough_circles[0]:
+            candidate = _make_circle_detection(
+                mask,
+                width,
+                height,
+                diameter_m,
+                focal_length_px,
+                center_x,
+                center_y,
+                radius,
+                source="hough_arc",
+                support_mask=edge_support,
+            )
+            if candidate is not None and candidate["visible_fraction"] >= 0.38:
+                candidates.append(candidate)
+
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for contour in contours:
+        contour_area = cv2.contourArea(contour)
+        if contour_area < min_blob_area:
+            continue
+        perimeter = cv2.arcLength(contour, True)
+        if perimeter <= 0.0:
+            continue
+        circularity = 4.0 * math.pi * contour_area / (perimeter * perimeter)
+        x, y, box_width, box_height = cv2.boundingRect(contour)
+        aspect_ratio = box_width / max(box_height, 1)
+        if circularity < 0.78 or not 0.65 <= aspect_ratio <= 1.55:
+            continue
+        (center_x, center_y), radius = cv2.minEnclosingCircle(contour)
+        if radius < minimum_radius:
+            continue
+        candidate = _make_circle_detection(
+            mask,
+            width,
+            height,
+            diameter_m,
+            focal_length_px,
+            center_x,
+            center_y,
+            radius,
+            source="contour_circle",
+        )
+        if candidate is not None:
+            candidate["visible_fraction"] = 1.0
+            candidate["confidence"] = min(1.0, max(0.0, circularity))
+            if not _duplicates_circle(candidate, candidates):
+                candidates.append(candidate)
+
+    candidates.sort(key=lambda item: item["pixel_area"], reverse=True)
+    return candidates
+
+
+def _make_circle_detection(
+    mask,
+    width,
+    height,
+    diameter_m,
+    focal_length_px,
+    center_x,
+    center_y,
+    radius,
+    source,
+    support_mask=None,
+):
+    if radius <= 0.0:
+        return None
+    angles = np.linspace(0.0, 2.0 * math.pi, 72, endpoint=False)
+    circle_x = np.rint(center_x + (radius - 1.5) * np.cos(angles)).astype(int)
+    circle_y = np.rint(center_y + (radius - 1.5) * np.sin(angles)).astype(int)
+    inside = (circle_x >= 0) & (circle_x < width) & (circle_y >= 0) & (circle_y < height)
+    visible = np.zeros(len(angles), dtype=bool)
+    boundary = mask if support_mask is None else support_mask
+    visible[inside] = boundary[circle_y[inside], circle_x[inside]] > 0
+    visible_fraction = float(np.mean(visible))
+    radius = float(radius)
+    center_x = float(center_x)
+    center_y = float(center_y)
+    circle_area = math.pi * radius * radius
+    return {
+        "x": round(center_x / width * 2.0 - 1.0, 4),
+        "y": round(center_y / height * 2.0 - 1.0, 4),
+        "area": round(circle_area / (width * height), 6),
+        "pixel_area": round(circle_area, 1),
+        "bbox": [round(center_x - radius), round(center_y - radius), round(2 * radius), round(2 * radius)],
+        "center_px": [round(center_x, 1), round(center_y, 1)],
+        "radius_px": round(radius, 2),
+        "diameter_px": round(2 * radius, 2),
+        "bearing_rad": round(math.atan2(center_x - width / 2.0, focal_length_px), 5),
+        "estimated_range_m": round(focal_length_px * diameter_m / (2.0 * radius), 3),
+        "visible_fraction": round(visible_fraction, 3),
+        "confidence": round(min(1.0, visible_fraction / 0.75), 3),
+        "source": source,
+    }
+
+
+def _duplicates_circle(candidate, existing):
+    x1, y1 = candidate["center_px"]
+    for item in existing:
+        x2, y2 = item["center_px"]
+        smaller_radius = min(candidate["radius_px"], item["radius_px"])
+        center_distance = math.hypot(x1 - x2, y1 - y2)
+        radius_difference = abs(candidate["radius_px"] - item["radius_px"])
+        if center_distance < 0.55 * smaller_radius and radius_difference < max(5.0, 0.3 * smaller_radius):
+            return True
+    return False
+
+
 class AsvVision(Node):
     def __init__(self):
         super().__init__("asv_vision")
         self.declare_parameter("min_blob_area", 120.0)
         self.declare_parameter("publish_rate_limit", 10.0)
+        self.declare_parameter("camera_horizontal_fov", 1.047)
+        self.declare_parameter("red_green_ball_diameter_m", 0.70)
+        self.declare_parameter("blue_ball_diameter_m", 0.60)
         self.min_blob_area = float(self.get_parameter("min_blob_area").value)
         self.publish_period = 1.0 / float(self.get_parameter("publish_rate_limit").value)
+        self.camera_horizontal_fov = float(self.get_parameter("camera_horizontal_fov").value)
+        self.red_green_ball_diameter_m = float(self.get_parameter("red_green_ball_diameter_m").value)
+        self.blue_ball_diameter_m = float(self.get_parameter("blue_ball_diameter_m").value)
         self.last_publish_time = 0.0
 
         self.detection_pub = self.create_publisher(String, "/asv/vision/detections", 10)
@@ -46,9 +185,9 @@ class AsvVision(Node):
             "width": width,
             "height": height,
             "colors": {
-                "red": self.detect_color(hsv, "red", width, height),
-                "green": self.detect_color(hsv, "green", width, height),
-                "blue": self.detect_color(hsv, "blue", width, height),
+                "red": self.detect_color(hsv, "red", width, height, self.red_green_ball_diameter_m),
+                "green": self.detect_color(hsv, "green", width, height, self.red_green_ball_diameter_m),
+                "blue": self.detect_color(hsv, "blue", width, height, self.blue_ball_diameter_m),
             },
         }
 
@@ -88,7 +227,7 @@ class AsvVision(Node):
             return cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
         return image
 
-    def detect_color(self, hsv, color, width, height):
+    def detect_color(self, hsv, color, width, height, ball_diameter_m):
         ranges = {
             "red": [((0, 90, 70), (10, 255, 255)), ((170, 90, 70), (180, 255, 255))],
             "green": [((35, 70, 50), (90, 255, 255))],
@@ -101,26 +240,14 @@ class AsvVision(Node):
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
 
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        blobs = []
-        for contour in contours:
-            area = cv2.contourArea(contour)
-            if area < self.min_blob_area:
-                continue
-            moments = cv2.moments(contour)
-            if moments["m00"] == 0:
-                continue
-            center_x = moments["m10"] / moments["m00"]
-            center_y = moments["m01"] / moments["m00"]
-            x, y, blob_width, blob_height = cv2.boundingRect(contour)
-            blobs.append({
-                "x": round(center_x / width * 2.0 - 1.0, 4),
-                "y": round(center_y / height * 2.0 - 1.0, 4),
-                "area": round(area / (width * height), 6),
-                "pixel_area": round(area, 1),
-                "bbox": [x, y, blob_width, blob_height],
-            })
-        return sorted(blobs, key=lambda blob: blob["pixel_area"], reverse=True)
+        return detect_ball_circles(
+            mask,
+            width,
+            height,
+            ball_diameter_m,
+            horizontal_fov=self.camera_horizontal_fov,
+            min_blob_area=self.min_blob_area,
+        )
 
     def publish_status(self, status):
         message = String()

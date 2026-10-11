@@ -39,6 +39,8 @@ class AsvRosGazeboBackend:
         self._vision = None
         self._model_pose = None
         self._odom_sequence = 0
+        self._vision_sequence = 0
+        self._model_pose_sequence = 0
         self._sim_time = 0.0
 
         self._gz_node = gz_transport.Node()
@@ -89,19 +91,25 @@ class AsvRosGazeboBackend:
         pose_request.pose.position.z = 0.06
         pose_request.pose.orientation.z = math.sin(float(pose["yaw"]) / 2.0)
         pose_request.pose.orientation.w = math.cos(float(pose["yaw"]) / 2.0)
+        with self._condition:
+            starting_pose_sequence = self._model_pose_sequence
         self._call(self.pose_client, pose_request, "set robot pose")
+        measurements = self.step(0.0, 0.0, frame_skip)
         self._wait_for_world_pose(
             float(pose["x"]),
             float(pose["y"]),
             float(pose["yaw"]),
             timeout=self.sensor_timeout,
+            after_sequence=starting_pose_sequence,
         )
-        return self.step(0.0, 0.0, frame_skip)
+        return measurements
 
     def step(self, linear_velocity, angular_velocity, frame_skip):
         with self._condition:
             starting_time = self._sim_time
-            starting_sequence = self._odom_sequence
+            starting_odom_sequence = self._odom_sequence
+            starting_vision_sequence = self._vision_sequence
+            starting_pose_sequence = self._model_pose_sequence
 
         command = Twist()
         command.linear.x = float(linear_velocity)
@@ -115,22 +123,24 @@ class AsvRosGazeboBackend:
         target_time = starting_time + int(frame_skip) * self.step_size
         with self._condition:
             advanced = self._condition.wait_for(
-                lambda: self._sim_time >= target_time,
+                lambda: (
+                    self._sim_time >= target_time
+                    and self._odom_sequence > starting_odom_sequence
+                    and self._vision_sequence > starting_vision_sequence
+                    and self._model_pose_sequence > starting_pose_sequence
+                ),
                 timeout=self.sensor_timeout,
             )
         pause_request = ControlWorld.Request()
         pause_request.world_control.pause = True
         self._call(self.control_client, pause_request, "pause after Gazebo action interval")
         if not advanced:
-            raise TimeoutError("Gazebo clock did not advance for the action interval")
+            raise TimeoutError(
+                "Gazebo did not advance and publish fresh pose, odometry, and vision "
+                "for the action interval"
+            )
 
         with self._condition:
-            sensors_updated = self._condition.wait_for(
-                lambda: self._model_pose is not None,
-                timeout=self.sensor_timeout,
-            )
-            if not sensors_updated:
-                raise TimeoutError("No fresh model pose after action interval")
             odometry = self._odom
             imu = self._imu
             current_time = self._sim_time
@@ -194,13 +204,16 @@ class AsvRosGazeboBackend:
         if response is None or not response.success:
             raise RuntimeError(f"Failed to {operation}")
 
-    def _wait_for_world_pose(self, x, y, yaw, timeout):
+    def _wait_for_world_pose(self, x, y, yaw, timeout, after_sequence=0):
         tolerance_xy = 0.05
         tolerance_yaw = 0.2
         deadline = time.monotonic() + timeout
 
         def matches():
-            if self._model_pose is None:
+            if (
+                self._model_pose is None
+                or self._model_pose_sequence <= after_sequence
+            ):
                 return False
             px, py, _ = self._model_pose["position"]
             q = self._model_pose["orientation"]
@@ -218,8 +231,11 @@ class AsvRosGazeboBackend:
             if matches():
                 return
             if not self._condition.wait_for(matches, timeout=remaining):
+                actual = self._model_pose
+                actual_position = None if actual is None else actual["position"][:2]
                 raise TimeoutError(
-                    "Gazebo model pose did not converge to the requested reset pose"
+                    "Gazebo model pose did not converge to the requested reset pose "
+                    f"(requested=({x:.3f}, {y:.3f}), actual={actual_position})"
                 )
 
     def _world_pose_callback(self, message):
@@ -240,6 +256,7 @@ class AsvRosGazeboBackend:
                         "w": float(pose.orientation.w),
                     },
                 }
+                self._model_pose_sequence += 1
                 self._condition.notify_all()
             return
 
@@ -272,4 +289,5 @@ class AsvRosGazeboBackend:
             vision = {"stamp": 0.0, "colors": {}}
         with self._condition:
             self._vision = vision
+            self._vision_sequence += 1
             self._condition.notify_all()

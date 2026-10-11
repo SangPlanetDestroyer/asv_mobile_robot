@@ -29,11 +29,18 @@ objek memiliki collision dan diposisikan mengikuti skala gambar pada bidang.
 Di sekeliling dua lapangan terdapat lima segmen tembok coklat: dua segmen
 horizontal, dua dinding luar, dan satu dinding tengah yang dipakai bersama.
 
-Jalankan dari root repository setelah environment ROS 2 Jazzy di-source:
+Jalankan dari root repository; runner akan memuat ROS 2 Jazzy dan konfigurasi
+network lokalnya sendiri:
 
 ```bash
 ./scripts/run_asv_field.zsh
 ```
+
+Runner ini menyiapkan konfigurasi ROS 2 dan Gazebo yang sama dengan runner
+robot: discovery dibatasi ke localhost, sedangkan Gazebo memakai IP loopback dan
+partition lokal agar tidak bergantung pada route multicast Cloudflare WARP.
+Runner field dan runner robot masing-masing menyalakan simulator sendiri;
+jalankan salah satunya saja.
 
 ## Robot ROS 2
 
@@ -41,24 +48,14 @@ Model mobile robot hasil migrasi berada di `ros2_ws/src/my_robot`. Model ini
 memakai dua roda penggerak, dua caster, IMU, dan kamera yang menghadap ke depan.
 Marker AprilTag/ArUco sudah dihapus dari model.
 
-Build dan jalankan simulasi dengan terminal `zsh`:
-
-```zsh
-cd ros2_ws
-unset AMENT_PREFIX_PATH COLCON_PREFIX_PATH COLCON_CURRENT_PREFIX
-source /opt/ros/jazzy/setup.zsh
-colcon build --packages-select my_robot
-source install/setup.zsh
-ros2 launch my_robot asv_gazebo.launch.py
-```
-
-Atau jalankan semuanya melalui script runner:
+Build dan jalankan simulasi dengan runner standar dari root repository:
 
 ```zsh
 ./scripts/run_asv_robot.zsh
 ```
 
-Argumen tambahan akan diteruskan ke launch file, misalnya:
+Runner mengatur environment yang sama untuk Cloudflare WARP, membangun package,
+dan meluncurkan robot. Argumen tambahan diteruskan ke launch file, misalnya:
 
 ```zsh
 ./scripts/run_asv_robot.zsh --show-args

@@ -1,5 +1,7 @@
 import unittest
+import threading
 
+from asv_rl.asv_ros_backend import AsvRosGazeboBackend
 from asv_rl.gym_env import AsvApproachEnv
 from asv_rl_core import (
     OBSERVATION_FIELDS,
@@ -97,6 +99,26 @@ class AsvApproachEnvTerminationTest(unittest.TestCase):
         self.assertTrue(terminated)
         self.assertEqual(info["termination_reason"], "sensor_timeout")
         self.assertFalse(truncated)
+
+
+class AsvRosGazeboBackendPoseTest(unittest.TestCase):
+    def test_reset_pose_wait_rejects_a_matching_cached_sample(self):
+        backend = AsvRosGazeboBackend.__new__(AsvRosGazeboBackend)
+        backend._condition = threading.Condition()
+        backend._model_pose_sequence = 4
+        backend._model_pose = {
+            "position": (2.0, 3.0, 0.06),
+            "orientation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0},
+        }
+
+        with self.assertRaisesRegex(TimeoutError, r"actual=\(2.0, 3.0\)"):
+            backend._wait_for_world_pose(
+                2.0,
+                3.0,
+                0.0,
+                timeout=0.01,
+                after_sequence=4,
+            )
 
 
 if __name__ == "__main__":

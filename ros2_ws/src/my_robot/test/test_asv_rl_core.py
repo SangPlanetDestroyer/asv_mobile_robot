@@ -12,55 +12,102 @@ from asv_rl_core import (
 
 
 class AsvObservationBuilderTest(unittest.TestCase):
-    def test_builds_normalized_observation_and_size_progress(self):
+    def test_builds_mirror_invariant_gate_observation_and_size_progress(self):
         builder = AsvObservationBuilder()
         first = builder.build(
-            {"green": [{"x": 0.25, "area": 0.10}]},
+            {
+                "red": [{"x": -0.1, "y": 0.2, "area": 0.10}],
+                "green": [{"x": 0.5, "y": 0.22, "area": 0.12}],
+            },
             forward_velocity=0.5,
             yaw_rate=-1.0,
+            gate_index=1,
         )
         second = builder.build(
-            {"green": [{"x": 1.5, "area": 0.20}]},
+            {
+                "red": [{"x": 0.5, "y": 0.22, "area": 0.20}],
+                "green": [{"x": -0.1, "y": 0.2, "area": 0.12}],
+            },
             forward_velocity=2.0,
             yaw_rate=-3.0,
+            gate_index=2,
         )
 
         self.assertEqual(len(first), len(OBSERVATION_FIELDS))
-        self.assertEqual(first, (1.0, 0.25, 0.10, 0.10, 0.5, -0.5))
-        self.assertEqual(second, (1.0, 1.0, 0.20, 0.10, 1.0, -1.0))
+        self.assertEqual(first[:2], (1.0, 0.2))
+        self.assertAlmostEqual(first[2], 0.21)
+        self.assertAlmostEqual(first[3], 0.11)
+        self.assertAlmostEqual(first[4], 0.11)
+        self.assertEqual(first[5:8], (0.3, 0.5, -0.5))
+        self.assertAlmostEqual(first[8], 1 / 3)
+        self.assertAlmostEqual(second[1], first[1])
+        self.assertAlmostEqual(second[4], 0.05)
+        self.assertEqual(second[5], first[5])
+        self.assertEqual(second[6:8], (1.0, -1.0))
+        self.assertAlmostEqual(second[8], 2 / 3)
 
-    def test_missing_or_stale_target_is_not_reported_visible(self):
+    def test_missing_or_stale_gate_is_not_reported_visible(self):
         builder = AsvObservationBuilder()
         observation = builder.build(
-            {"green": [{"x": 0.2, "area": 0.3}]},
+            {
+                "red": [{"x": -0.2, "y": 0.1, "area": 0.3}],
+                "green": [{"x": 0.2, "y": 0.1, "area": 0.3}],
+            },
             forward_velocity=0.0,
             yaw_rate=0.0,
             detection_age=0.6,
         )
-        self.assertEqual(observation, (0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+        self.assertEqual(observation, (0.0,) * len(OBSERVATION_FIELDS))
 
-    def test_reward_prefers_increasing_target_size_with_low_effort(self):
-        observation = (1.0, 0.0, 0.2, 0.1, 0.0, 0.0)
-        reward = calculate_reward(0.1, observation, (0.2, 0.0))
+    def test_selects_nearest_pair_before_a_farther_centered_pair(self):
+        builder = AsvObservationBuilder()
+        observation = builder.build(
+            {
+                "red": [
+                    {"x": 0.2, "y": -0.2, "area": 0.03},
+                    {"x": -0.35, "y": 0.55, "area": 0.04},
+                ],
+                "green": [
+                    {"x": 0.4, "y": -0.22, "area": 0.03},
+                    {"x": -0.05, "y": 0.56, "area": 0.04},
+                ],
+            },
+            forward_velocity=0.0,
+            yaw_rate=0.0,
+        )
+        self.assertAlmostEqual(observation[1], -0.2)
+        self.assertAlmostEqual(observation[2], 0.555)
+
+    def test_reward_prefers_gate_progress_and_checkpoint_completion(self):
+        previous = (1.0, 0.2, 0.1, 0.08, 0.0, 0.3, 0.0, 0.0, 0.0)
+        observation = (1.0, 0.0, 0.2, 0.12, 0.04, 0.3, 0.0, 0.0, 0.0)
+        reward = calculate_reward(previous, observation, (0.2, 0.0))
         self.assertGreater(reward, 0.0)
-        self.assertEqual(
-            calculate_reward(0.1, observation, (0.2, 0.0), terminal_reward=10.0),
-            reward + 10.0,
+        self.assertAlmostEqual(
+            calculate_reward(
+                previous,
+                observation,
+                (0.2, 0.0),
+                checkpoint_reward=2.0,
+                terminal_reward=10.0,
+            ),
+            reward + 12.0,
         )
 
-    def test_reward_prefers_yaw_that_centers_a_visible_target(self):
-        observation = (1.0, 0.5, 0.1, 0.0, 0.0, 0.0)
-        center_target = calculate_reward(0.1, observation, (0.0, -0.5))
-        turn_away = calculate_reward(0.1, observation, (0.0, 0.5))
-        self.assertGreater(center_target, turn_away)
+    def test_reward_prefers_yaw_that_centers_the_gate_gap(self):
+        previous = (1.0, 0.5, 0.2, 0.1, 0.0, 0.3, 0.0, 0.0, 0.0)
+        observation = (1.0, 0.5, 0.2, 0.1, 0.0, 0.3, 0.0, 0.0, 0.0)
+        turn_to_center = calculate_reward(previous, observation, (0.0, -0.5))
+        turn_away = calculate_reward(previous, observation, (0.0, 0.5))
+        self.assertGreater(turn_to_center, turn_away)
 
-    def test_reward_prefers_forward_motion_only_when_target_is_visible(self):
-        visible_target = (1.0, 0.0, 0.1, 0.0, 0.0, 0.0)
-        missing_target = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-        forward = calculate_reward(0.1, visible_target, (1.0, 0.0))
-        visible_stop = calculate_reward(0.1, visible_target, (0.0, 0.0))
-        missing_forward = calculate_reward(0.0, missing_target, (1.0, 0.0))
-        missing_stop = calculate_reward(0.0, missing_target, (0.0, 0.0))
+    def test_reward_only_encourages_forward_motion_with_a_visible_gate(self):
+        visible_gate = (1.0, 0.0, 0.1, 0.1, 0.0, 0.3, 0.0, 0.0, 0.0)
+        missing_gate = (0.0,) * len(OBSERVATION_FIELDS)
+        forward = calculate_reward(visible_gate, visible_gate, (1.0, 0.0))
+        visible_stop = calculate_reward(visible_gate, visible_gate, (0.0, 0.0))
+        missing_forward = calculate_reward(missing_gate, missing_gate, (1.0, 0.0))
+        missing_stop = calculate_reward(missing_gate, missing_gate, (0.0, 0.0))
         self.assertGreater(forward, visible_stop)
         self.assertLess(missing_forward, missing_stop)
 
@@ -124,7 +171,10 @@ class AsvApproachEnvResetTest(unittest.TestCase):
             def reset(self, pose, frame_skip):
                 self.pose = pose
                 return {
-                    "colors": {"blue": [{"x": 0.0, "area": 0.08}]},
+                    "colors": {
+                        "red": [{"x": -0.1, "y": 0.2, "area": 0.05}],
+                        "green": [{"x": 0.1, "y": 0.2, "area": 0.05}],
+                    },
                     "detection_age": 0.0,
                     "forward_velocity": 0.0,
                     "yaw_rate": 0.0,
@@ -141,9 +191,69 @@ class AsvApproachEnvResetTest(unittest.TestCase):
         self.assertEqual(backend.pose["x"], -4.47)
         self.assertEqual(backend.pose["y"], -11.0)
         self.assertEqual(backend.pose["yaw"], 1.5708)
-        self.assertEqual(env.observation_builder.target_color, "blue")
         self.assertEqual(observation[0], 1.0)
-        self.assertAlmostEqual(observation[2], 0.08)
+        self.assertAlmostEqual(observation[1], 0.0)
+
+
+class AsvGateCheckpointTest(unittest.TestCase):
+    def test_episode_requires_three_centered_gates_in_order(self):
+        def gate_measurement(vertical):
+            return {
+                "colors": {
+                    "red": [{"x": -0.1, "y": vertical, "area": 0.05}],
+                    "green": [{"x": 0.1, "y": vertical, "area": 0.05}],
+                },
+                "detection_age": 0.0,
+                "forward_velocity": 0.2,
+                "yaw_rate": 0.0,
+                "position": (0.0, 0.0),
+                "heading": 0.0,
+            }
+
+        missing_gate = {
+            "colors": {"red": [], "green": []},
+            "detection_age": 0.0,
+            "forward_velocity": 0.2,
+            "yaw_rate": 0.0,
+            "position": (0.0, 0.0),
+            "heading": 0.0,
+        }
+
+        class GateSequenceBackend:
+            def __init__(self):
+                self.steps = iter(
+                    [
+                        gate_measurement(0.8),
+                        missing_gate,
+                        missing_gate,
+                        gate_measurement(0.8),
+                        missing_gate,
+                        missing_gate,
+                        gate_measurement(0.8),
+                    ]
+                )
+
+            def reset(self, pose, frame_skip):
+                return gate_measurement(0.2)
+
+            def step(self, linear_velocity, angular_velocity, frame_skip):
+                return next(self.steps)
+
+            def close(self):
+                pass
+
+        env = AsvApproachEnv(backend=GateSequenceBackend(), frame_skip=1, max_episode_steps=10)
+        env.reset()
+        for expected_gates in (1, 1, 1, 2, 2, 2):
+            _, _, terminated, _, info = env.step((0.5, 0.0))
+            self.assertFalse(terminated)
+            self.assertEqual(info["gates_completed"], expected_gates)
+        _, _, terminated, truncated, info = env.step((0.5, 0.0))
+        self.assertTrue(terminated)
+        self.assertFalse(truncated)
+        self.assertTrue(info["success"])
+        self.assertEqual(info["termination_reason"], "success")
+        self.assertEqual(info["gates_completed"], 3)
 
 
 class AsvRosGazeboBackendPoseTest(unittest.TestCase):

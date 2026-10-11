@@ -1,32 +1,40 @@
 # Reinforcement Learning
 
-The RL contract is a camera-based approach to the three blue balls. Its default
-start matches the Gazebo launch pose at `(-4.47, -11.00)`, heading `1.5708 rad`.
-It deliberately uses no LiDAR and does not depend on simulator-only world
-coordinates.
+The RL task starts at the Gazebo launch pose `(-4.47, -11.00, yaw=1.5708)` and
+traverses three red-green buoy gates in order, passing through each pair's gap
+before finishing beyond the third gate. Pair color order may mirror between
+lanes; the policy uses the image-space gap midpoint rather than assuming a fixed
+red/green side. It uses camera detections and robot motion, no LiDAR or
+simulator-only coordinates as policy input.
 
-`asv_rl_core.py` converts the existing color detections and robot motion into a
-fixed six-value observation:
+`asv_rl_core.py` converts the red/green camera detections and robot motion into
+a fixed nine-value observation:
 
-1. Target visible flag.
-2. Normalized horizontal target position in the image.
-3. Normalized apparent blob area.
-4. Change in apparent area since the previous observation.
-5. Normalized forward velocity.
-6. Normalized yaw rate.
+1. Current gate visible flag.
+2. Horizontal image bearing of the red/green pair midpoint.
+3. Vertical image position of the pair midpoint.
+4. Mean apparent area of the two buoy blobs.
+5. Change in mean gate area since the previous observation.
+6. Normalized horizontal separation of the pair.
+7. Normalized forward velocity.
+8. Normalized yaw rate.
+9. Fraction of gates already completed.
 
-The reward helper encourages increasing apparent target size and centering the
-target while applying small time and control-effort penalties. The apparent
-area is only a relative distance cue; it is not a calibrated range measurement.
+The reward encourages centering the current gap, approaching it, and steering
+toward its midpoint. A checkpoint bonus is awarded once when the pair is
+centered and reaches the bottom region of the image; the environment waits for
+that pair to clear before counting another. Success is awarded only after all
+three gates. Apparent area is a relative distance cue, not a calibrated range
+measurement.
 
 The Gymnasium adapter uses Gazebo's `ControlWorld` service and `/clock` to run
 each action for a fixed simulated duration. It waits for fresh world-pose,
 odometry, and camera samples before pausing. Reset restores model state, returns
 the robot to the Gazebo launch pose, advances one simulation interval, and
 verifies a fresh world-pose sample before returning the observation. No
-simulator-only pose is passed to the policy. The task ends on target capture,
-geofence violation, stale sensors, or the episode step limit. Physical contact
-detection is not implemented.
+simulator-only pose is passed to the policy. The task ends after the third gate,
+geofence violation, stale sensors, or the episode step limit. Gate passage is a
+camera-image heuristic; physical buoy contact detection is not implemented.
 
 Install the training dependencies in the Python environment used by ROS 2:
 
@@ -92,32 +100,30 @@ no-op was caused by checking the pose before advancing the paused world and by
 testing with a launch environment that did not expose Gazebo Transport services.
 
 The earlier randomized green-ball starts and their camera-centering calibration
-are historical checks for the previous task layout. They do not validate initial
-visibility or policy performance for the blue-ball finish task.
+are historical checks for the previous task layout. They do not validate gate
+visibility or policy performance for ordered red-green gate traversal.
 
 ## Validated Achievements
 
-The simulator and environment contracts pass their current checks. The PPO
-policy has not yet met the success-rate gate for longer training or deployment.
+The gate observation and checkpoint logic pass unit tests. PPO has not yet been
+trained or evaluated with the new nine-value observation.
 
 - Earlier reset and reactive reference at the track arrow are superseded. The
   user confirmed the correct start is the launch pose shown in the first GUI
   image; the arrow teleport was a mistaken map interpretation.
 - Earlier blue-task reset/reference: the isolated live reset and 10/10 reactive
   episodes used the incorrect spawn beside the blue balls. Those runs are
-  superseded and do not validate the track-arrow start below.
+  superseded and do not validate the current three-gate route.
 - Historical green-task reset: ten consecutive resets matched requested poses
   within `0.00385 m` and `3.3e-8 rad`; these measurements predate the current
   spawn/goal layout.
-- PPO smoke test: a short PPO training loop completed successfully in the live
-  simulator environment without runtime crashes.
-- Reward and stability check: the short evaluation loop produced a mean reward of
-  roughly `0.111` with a standard deviation of about `0.116`, confirming the
-  environment remains numerically stable for early policy rollouts.
+- Historical PPO smoke test: a short PPO loop completed before gate navigation
+  was implemented. Its six-value model is incompatible with the current
+  nine-value observation and must not be reused.
 - Historical green-task PPO evaluation: a 512-timestep checkpoint achieved
   `0/20` successes and all episodes reached the time limit. It was trained and
-  evaluated before the target changed from green to blue, so it is not a valid
-  baseline for the current task and must not be reused for deployment.
+  evaluated before the gate observation was introduced, so it is not compatible
+  with the current task and must not be reused for deployment.
 - Training device: the PPO MLP defaults to CPU because the installed PyTorch
   CUDA build does not support the local GTX 1070 (compute capability 6.1).
 - Termination logic: the Gymnasium environment terminates on geofence violation
@@ -125,15 +131,16 @@ policy has not yet met the success-rate gate for longer training or deployment.
   capture. Physical contact detection is not implemented; `collision` currently
   labels a geofence violation.
 
-The RL default now matches the launch pose confirmed by the user. PPO has not
-yet been evaluated from this confirmed start configuration.
+The launch-pose reset remains in place. The camera gate tracker and ordered
+three-checkpoint termination are implemented and unit-tested; live gate-pass
+threshold calibration and a fresh PPO run remain pending.
 
 ## Roadmap Checklist
 
-Current checkpoint: use the launch pose shown in the user's first GUI image,
-`(-4.47, -11.00, yaw=1.5708)`. The manually teleported arrow pose was far from
-this spawn and is no longer used. PPO performance from the confirmed start has
-not been evaluated yet.
+Current checkpoint: start at `(-4.47, -11.00, yaw=1.5708)`, pass the three
+red-green pairs through their camera-centered gaps in sequence, then finish.
+The earlier blue-blob task and arrow teleport experiments are superseded. The
+new gate-pass image thresholds still need live validation before PPO training.
 
 ### Simulation Contract
 
@@ -157,10 +164,10 @@ not been evaluated yet.
 - [x] Run a short PPO training job and save/load a policy checkpoint.
 - [x] Evaluate the old green-task smoke checkpoint on 20 unseen seeds: 0/20
       successes and 20 time-limit truncations; result does not transfer to the
-      corrected blue-ball task.
-- [ ] Re-evaluate camera-only reference and PPO from the launch pose confirmed
-      in the GUI; prior arrow and dock-adjacent runs used incorrect starts.
-- [ ] Train and evaluate a new PPO checkpoint on the corrected blue-ball task.
+      current ordered red-green gate task.
+- [x] Add camera-based red/green gate observations and ordered checkpoint reward.
+- [ ] Validate gate-pass image thresholds on a live camera rollout.
+- [ ] Train and evaluate a fresh PPO checkpoint with the nine-value observation.
 - [ ] Add observation noise and camera/lighting variation for robustness.
 
 ### Robot Deployment
@@ -171,6 +178,67 @@ not been evaluated yet.
 - [ ] Run shadow-mode evaluation, then low-speed supervised field trials.
 
 ## Experiment Log
+
+### 2026-10-11: Ordered camera-gate reward
+
+- Replaced the single-blue-blob observation with red/green pair matching. Gate
+  bearing is the color-order-independent midpoint; the nearest plausible pair
+  is selected primarily by vertical image proximity, with midpoint centering,
+  pair alignment, and area as tie-breakers. Pair vertical mismatch must be at
+  most `0.25` normalized image units. Policy input remains camera and robot
+  motion only.
+- Added a one-time checkpoint when the visible midpoint is centered within
+  `0.25` normalized image units and reaches vertical image position `0.75`.
+  After a checkpoint, two missing/cleared-gate observations are required before
+  a new gate can count. Success requires three gates; reward adds `2` per gate
+  and `10` for the third-gate finish, alongside alignment/approach shaping.
+- The first integration test run exposed old six-feature/single-target test
+  expectations and two assertion details (float rounding and checkpoint reward
+  total). Updated tests; the full RL unit test file then passed `10/10`, including
+  selection of a nearer off-center gate over a farther centered pair.
+- Final checks: `colcon build --packages-select my_robot`, evaluator `--help`,
+  Gymnasium `check_env` with a fake backend, and `git diff --check` all passed.
+- Outcome: mirrored pair handling, camera-only observations, and ordered
+  checkpoint state pass unit tests. No live rollout or PPO training was run;
+  image thresholds and cooldown need camera validation before training.
+
+### 2026-10-11: Left-lane forward-only camera capture
+
+- Stopped all old Gazebo sessions and launched a clean server/GUI pair with
+  `ROS_DOMAIN_ID=61`, `GZ_PARTITION=asv_left_calibration`, and the mission
+  controller disabled. Spawn was verified from Gazebo world pose at
+  `(-4.47, -11.00)` facing `+Y`.
+- Captured 705 vision/odometry samples while commanding only `linear.x=0.08
+m/s`, `angular.z=0`. The recorder stopped after 85 simulated seconds at
+  integrated forward travel `6.7977 m`; final world pose was
+  `(-4.47, -4.2011)`, beyond the first pair near `y=-5.32`. The final odometry
+  twist was zero, and the GUI session was left open for inspection.
+- Raw data and run metadata are saved locally at
+  `data/camera_calibration/left_forward_20261011_155328.csv` and the same path
+  with `.json`; `.gitignore` excludes the whole directory.
+- The current gate heuristic reported zero checkpoints. Among visible gate
+  observations, midpoint vertical position ranged `-0.3499` to `-0.1056`, and
+  mean pair area peaked at `0.08975` before detections disappeared. Thus the
+  existing `y >= 0.75` image threshold did not detect this physical pass.
+- Outcome: initial pair was visible and the forward-only crossing was completed
+  without turning; crossing detection needs recalibration. This single run is
+  evidence to inspect, not enough to set a final threshold or train PPO.
+
+### 2026-10-11: Zig-zag buoy colors by wall distance
+
+> Superseded: the first pass colored every inner-line ball green and every
+> outer-line ball red. The attached reference shows colors alternating within
+> each zig-zag pair according to distance from its lane wall.
+
+- Corrected each pair: near-wall balls are green and their farther partners are
+  red. For outer lines, odd indices are near the outside wall; for inner lines,
+  even indices are near the center wall. Collision geometry and the existing
+  top green/red rows are unchanged.
+- Applied the pattern to both `worlds/asv_field.world` and the package world
+  copy. XML validation checked all 12 pairs against their wall distances, both
+  files parse and match byte-for-byte, and the top color rows remain intact.
+- Outcome: source/package worlds match the reference pattern. An already-running
+  Gazebo world keeps its loaded materials; restart Gazebo to see the changes.
 
 ### 2026-10-11: Task layout aligned to field reference
 

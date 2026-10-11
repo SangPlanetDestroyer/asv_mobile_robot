@@ -1,12 +1,15 @@
 """Observation and reward helpers for camera-based ASV navigation training."""
 
 OBSERVATION_FIELDS = (
-    "target_visible",
-    "target_bearing",
-    "target_area",
-    "target_area_delta",
+    "gate_visible",
+    "gate_bearing",
+    "gate_vertical",
+    "gate_area",
+    "gate_area_delta",
+    "gate_width",
     "forward_velocity",
     "yaw_rate",
+    "gate_progress",
 )
 
 
@@ -15,62 +18,126 @@ def clamp(value, minimum, maximum):
 
 
 class AsvObservationBuilder:
-    """Build a fixed-size observation from existing vision and motion data."""
+    """Build a camera observation for the nearest red-green buoy gate."""
 
     def __init__(
         self,
-        target_color="green",
         max_detection_age=0.5,
         max_linear_velocity=1.0,
         max_angular_velocity=2.0,
+        max_pair_vertical_delta=0.25,
+        min_pair_width=0.04,
     ):
-        self.target_color = target_color
         self.max_detection_age = max_detection_age
         self.max_linear_velocity = max_linear_velocity
         self.max_angular_velocity = max_angular_velocity
-        self.previous_target_area = 0.0
+        self.max_pair_vertical_delta = max_pair_vertical_delta
+        self.min_pair_width = min_pair_width
+        self.previous_gate_area = 0.0
 
     def reset(self):
-        self.previous_target_area = 0.0
+        self.previous_gate_area = 0.0
 
-    def build(self, colors, forward_velocity, yaw_rate, detection_age=0.0):
-        target = self._select_target(colors, detection_age)
-        if target is None:
-            self.previous_target_area = 0.0
+    def build(
+        self,
+        colors,
+        forward_velocity,
+        yaw_rate,
+        detection_age=0.0,
+        gate_index=0,
+        total_gates=3,
+    ):
+        gate = self._select_gate(colors, detection_age)
+        gate_progress = clamp(float(gate_index) / max(total_gates, 1), 0.0, 1.0)
+        normalized_velocity = self._normalize(forward_velocity, self.max_linear_velocity)
+        normalized_yaw_rate = self._normalize(yaw_rate, self.max_angular_velocity)
+        if gate is None:
+            self.previous_gate_area = 0.0
             return (
                 0.0,
                 0.0,
                 0.0,
                 0.0,
-                self._normalize(forward_velocity, self.max_linear_velocity),
-                self._normalize(yaw_rate, self.max_angular_velocity),
+                0.0,
+                0.0,
+                normalized_velocity,
+                normalized_yaw_rate,
+                gate_progress,
             )
 
-        bearing = clamp(float(target.get("x", 0.0)), -1.0, 1.0)
-        area = clamp(float(target.get("area", 0.0)), 0.0, 1.0)
-        area_delta = clamp(area - self.previous_target_area, -1.0, 1.0)
-        self.previous_target_area = area
+        red, green = gate
+        bearing = clamp((red["x"] + green["x"]) / 2.0, -1.0, 1.0)
+        vertical = clamp((red["y"] + green["y"]) / 2.0, -1.0, 1.0)
+        area = clamp((red["area"] + green["area"]) / 2.0, 0.0, 1.0)
+        area_delta = clamp(area - self.previous_gate_area, -1.0, 1.0)
+        width = clamp(abs(red["x"] - green["x"]) / 2.0, 0.0, 1.0)
+        self.previous_gate_area = area
         return (
             1.0,
             bearing,
+            vertical,
             area,
             area_delta,
-            self._normalize(forward_velocity, self.max_linear_velocity),
-            self._normalize(yaw_rate, self.max_angular_velocity),
+            width,
+            normalized_velocity,
+            normalized_yaw_rate,
+            gate_progress,
         )
 
-    def _select_target(self, colors, detection_age):
+    def _select_gate(self, colors, detection_age):
         if detection_age < 0.0 or detection_age > self.max_detection_age:
             return None
         if not isinstance(colors, dict):
             return None
-        detections = colors.get(self.target_color, [])
-        if not isinstance(detections, list) or not detections:
+        red_detections = colors.get("red", [])
+        green_detections = colors.get("green", [])
+        if not isinstance(red_detections, list) or not isinstance(green_detections, list):
             return None
-        valid = [item for item in detections if isinstance(item, dict)]
-        if not valid:
+        reds = [self._valid_detection(item) for item in red_detections]
+        greens = [self._valid_detection(item) for item in green_detections]
+        reds = [item for item in reds if item is not None]
+        greens = [item for item in greens if item is not None]
+        if not reds or not greens:
             return None
-        return max(valid, key=lambda item: item.get("area", 0.0))
+
+        candidates = []
+        for red in reds:
+            for green in greens:
+                vertical_delta = abs(red["y"] - green["y"])
+                width = abs(red["x"] - green["x"])
+                if vertical_delta > self.max_pair_vertical_delta or width < self.min_pair_width:
+                    continue
+                midpoint_x = (red["x"] + green["x"]) / 2.0
+                midpoint_y = (red["y"] + green["y"]) / 2.0
+                proximity_score = (
+                    midpoint_y
+                    - 0.1 * abs(midpoint_x)
+                    - 0.5 * vertical_delta
+                    + 0.25 * (red["area"] + green["area"])
+                )
+                candidates.append((proximity_score, red, green))
+        if not candidates:
+            return None
+        _, red, green = max(candidates, key=lambda candidate: candidate[0])
+        return red, green
+
+    @staticmethod
+    def _valid_detection(item):
+        if not isinstance(item, dict):
+            return None
+        try:
+            detection = {
+                "x": float(item["x"]),
+                "y": float(item["y"]),
+                "area": float(item["area"]),
+            }
+        except (KeyError, TypeError, ValueError):
+            return None
+        if not all(-1.0 <= detection[key] <= 1.0 for key in ("x", "y")):
+            return None
+        if not 0.0 <= detection["area"] <= 1.0:
+            return None
+        return detection
 
     @staticmethod
     def _normalize(value, limit):
@@ -79,25 +146,41 @@ class AsvObservationBuilder:
         return clamp(float(value) / limit, -1.0, 1.0)
 
 
-def calculate_reward(previous_area, observation, action, terminal_reward=0.0):
-    """Reward progress toward a visible target while discouraging effort."""
+def calculate_reward(
+    previous_observation,
+    observation,
+    action,
+    checkpoint_reward=0.0,
+    terminal_reward=0.0,
+):
+    """Reward centering and passing the current buoy gate."""
     if len(observation) != len(OBSERVATION_FIELDS):
         raise ValueError(f"observation must have {len(OBSERVATION_FIELDS)} values")
+    if len(previous_observation) != len(OBSERVATION_FIELDS):
+        raise ValueError(f"previous_observation must have {len(OBSERVATION_FIELDS)} values")
     if len(action) != 2:
         raise ValueError("action must contain linear and angular velocity")
 
-    visible, bearing, area = observation[:3]
-    area_progress = area - previous_area if visible else 0.0
-    alignment = 0.02 * (1.0 - abs(bearing)) if visible else 0.0
-    steering = -0.02 * bearing * action[1] if visible else 0.0
-    forward_progress = 0.02 * max(action[0], 0.0) * (1.0 - abs(bearing)) if visible else 0.0
+    visible, bearing, vertical, area, _area_delta, _width = observation[:6]
+    previous_visible, previous_bearing, previous_vertical, previous_area = previous_observation[:4]
+    area_progress = area - previous_area if visible and previous_visible else 0.0
+    alignment = 0.08 * (1.0 - abs(bearing)) if visible else 0.0
+    steering = -0.04 * bearing * action[1] if visible else 0.0
+    forward_progress = 0.03 * max(action[0], 0.0) * (1.0 - abs(bearing)) if visible else 0.0
+    vertical_progress = (
+        0.02 * max(vertical - previous_vertical, 0.0)
+        if visible and previous_visible
+        else 0.0
+    )
     effort = 0.005 * (abs(action[0]) + abs(action[1]) / 2.0)
     return (
-        8.0 * area_progress
+        4.0 * area_progress
         + alignment
         + steering
         + forward_progress
+        + vertical_progress
         - effort
         - 0.01
+        + checkpoint_reward
         + terminal_reward
     )

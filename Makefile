@@ -17,7 +17,7 @@ build:
 	source /opt/ros/jazzy/setup.zsh && cd ros2_ws && colcon build --packages-select my_robot
 
 test:
-	PYTHONPATH=ros2_ws/src/my_robot python3 -m unittest discover -s ros2_ws/src/my_robot/test -p 'test_asv_gate_checkpoint.py' -v
+	source /opt/ros/jazzy/setup.zsh && cd ros2_ws/src/my_robot && PYTHONPATH=.:$$PYTHONPATH /usr/bin/python3 -m unittest discover -s test -p 'test_*.py' -v
 
 headless:
 	./scripts/run_asv_robot.zsh

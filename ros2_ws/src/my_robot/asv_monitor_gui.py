@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 
-import base64
 import json
 import tkinter as tk
 from tkinter import ttk
 
 import numpy as np
 import rclpy
+from PIL import Image as PilImage
+from PIL import ImageTk
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import Image as ImageMessage
 from std_msgs.msg import String
+
+
+def frame_to_pil_image(frame):
+    return PilImage.fromarray(frame)
 
 
 class AsvMonitorGui:
@@ -45,7 +50,9 @@ class AsvMonitorGui:
         self.vision_label = ttk.Label(container, text=self.last_vision)
         self.vision_label.grid(row=3, column=0, sticky="w", pady=(4, 0))
 
-        self.node.create_subscription(Image, "/camera/image_raw", self._on_image, 1)
+        self.node.create_subscription(
+            ImageMessage, "/camera/image_raw", self._on_image, 1
+        )
         self.node.create_subscription(Odometry, "/odom", self._on_odom, 10)
         self.node.create_subscription(
             String, "/asv/monitoring", self._on_monitoring, 10
@@ -119,9 +126,10 @@ class AsvMonitorGui:
 
     def _refresh_image(self):
         if self.last_frame is not None:
-            height, width, _ = self.last_frame.shape
-            ppm = f"P6\n{width} {height}\n255\n".encode() + self.last_frame.tobytes()
-            self.photo = tk.PhotoImage(data=base64.b64encode(ppm))
+            self.photo = ImageTk.PhotoImage(
+                frame_to_pil_image(self.last_frame),
+                master=self.root,
+            )
             self.camera_label.configure(image=self.photo, text="")
         self.root.after(100, self._refresh_image)
 

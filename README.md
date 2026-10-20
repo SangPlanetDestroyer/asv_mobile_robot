@@ -77,6 +77,14 @@ Topic kamera yang tersedia adalah `/camera/image_raw` dan
 `/camera/camera_info`. Robot menerima perintah gerak melalui `/cmd_vel`.
 Eksperimen reinforcement learning dipisahkan di `reinforcement-learning/`.
 
+Controller misi mengikuti waypoint dan secara terpisah melacak checkpoint gate
+merah-hijau. Gate baru dihitung setelah pasangan valid terlacak, robot berada
+dekat, lalu kamera mengonfirmasi pasangan menjauh atau hilang selama beberapa
+frame. Status dapat dipantau pada `/asv/monitoring` melalui `gate_state`,
+`gate_index`, dan `gate_event`; jumlah target default adalah 10 pasangan.
+World lapangan kiri dan kanan masing-masing memuat 10 pasangan gate
+merah-hijau. Controller default mengikuti rute lapangan kiri.
+
 Jika GUI masih kosong setelah percobaan sebelumnya, jalankan kembali dengan
 script yang sama:
 

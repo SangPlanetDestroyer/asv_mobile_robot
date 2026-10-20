@@ -8,7 +8,7 @@ from launch.actions import (
     IncludeLaunchDescription,
     SetEnvironmentVariable,
 )
-from launch.conditions import UnlessCondition
+from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
@@ -23,6 +23,7 @@ def generate_launch_description():
 
     robot_description = urdf_path.read_text(encoding="utf-8")
     enable_mission_controller = LaunchConfiguration("enable_mission_controller")
+    gui = LaunchConfiguration("gui")
     gazebo_resource_path = SetEnvironmentVariable(
         name="GZ_SIM_RESOURCE_PATH",
         value=(
@@ -31,13 +32,25 @@ def generate_launch_description():
         ),
     )
 
-    gz_sim = IncludeLaunchDescription(
+    gz_sim_headless = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             PathJoinSubstitution(
                 [FindPackageShare("ros_gz_sim"), "launch", "gz_sim.launch.py"]
             )
         ),
-            launch_arguments={"gz_args": f"-r -s --headless-rendering {world_path}"}.items(),
+        launch_arguments={
+            "gz_args": f"-r -s --headless-rendering {world_path}"
+        }.items(),
+        condition=UnlessCondition(gui),
+    )
+    gz_sim_gui = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            PathJoinSubstitution(
+                [FindPackageShare("ros_gz_sim"), "launch", "gz_sim.launch.py"]
+            )
+        ),
+        launch_arguments={"gz_args": f"-r {world_path}"}.items(),
+        condition=IfCondition(gui),
     )
 
     robot_state_publisher = Node(
@@ -125,8 +138,10 @@ def generate_launch_description():
     return LaunchDescription(
         [
             DeclareLaunchArgument("enable_mission_controller", default_value="true"),
+            DeclareLaunchArgument("gui", default_value="false"),
             gazebo_resource_path,
-            gz_sim,
+            gz_sim_headless,
+            gz_sim_gui,
             robot_state_publisher,
             spawn_robot,
             *bridge_nodes,

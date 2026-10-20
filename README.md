@@ -85,6 +85,28 @@ frame. Status dapat dipantau pada `/asv/monitoring` melalui `gate_state`,
 World lapangan kiri dan kanan masing-masing memuat 10 pasangan gate
 merah-hijau. Controller default mengikuti rute lapangan kiri.
 
+## Perintah Make
+
+Dari root repository, tampilkan daftar target dengan `make` atau `make help`:
+
+```bash
+make build        # build package ROS 2 my_robot
+make test         # jalankan unit test checkpoint gate
+make headless     # jalankan robot dengan Gazebo headless
+make gazebo-gui   # jalankan robot dengan GUI Gazebo
+make python-gui   # jalankan dashboard monitor Python
+```
+
+`make headless` dan `make gazebo-gui` masing-masing membangun package sebelum
+launch. Dashboard Python menampilkan kamera, odometri, status misi, dan jumlah
+kandidat bola warna. Jalankan `make python-gui` di terminal kedua setelah
+simulasi robot berjalan agar topiknya tersedia. Dashboard ini hanya untuk
+monitoring dan tidak mengirim perintah gerak.
+
+Target tambahan `make field` menjalankan world lapangan tanpa robot. Jalankan
+hanya satu simulator pada satu waktu; jangan gabungkan target `field` dengan
+`headless` atau `gazebo-gui`.
+
 Jika GUI masih kosong setelah percobaan sebelumnya, jalankan kembali dengan
 script yang sama:
 

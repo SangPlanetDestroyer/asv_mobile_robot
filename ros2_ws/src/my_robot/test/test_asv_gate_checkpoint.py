@@ -68,30 +68,17 @@ class GateCheckpointTrackerTests(unittest.TestCase):
         self.assertEqual(self.tracker.gate_index, 1)
         self.assertEqual(self.tracker.state, GateState.COMPLETE)
 
-    def test_visible_expected_pair_is_true_positive(self):
+    def test_snapshot_reports_checkpoint_without_classification_metrics(self):
         self.tracker.update(
             gate_detections(self.position, self.heading), self.position, self.heading
         )
         snapshot = self.tracker.snapshot(self.position, self.heading)
 
-        self.assertEqual(snapshot["verdict"], "TP")
-        self.assertTrue(snapshot["ground_truth_visible"])
-        self.assertTrue(snapshot["pair_detected"])
+        self.assertEqual(snapshot["state"], GateState.ALIGN.value)
         self.assertEqual(snapshot["gate"]["id"], "TEST")
-
-    def test_visible_expected_pair_missing_is_false_negative(self):
-        self.tracker.update({}, self.position, self.heading)
-
-        self.assertEqual(self.tracker.last_verdict, "FN")
-        self.assertTrue(self.tracker.last_ground_truth_visible)
-
-    def test_gate_out_of_view_without_pair_is_true_negative(self):
-        position = (0.0, 0.0)
-        heading = -math.pi / 2.0
-        self.tracker.update({}, position, heading)
-
-        self.assertEqual(self.tracker.last_verdict, "TN")
-        self.assertFalse(self.tracker.last_ground_truth_visible)
+        self.assertNotIn("verdict", snapshot)
+        self.assertNotIn("ground_truth_visible", snapshot)
+        self.assertNotIn("classification_counts", snapshot)
 
     def test_gate_crossed_outside_passage_is_marked_missed(self):
         self.align_and_approach()
@@ -112,7 +99,6 @@ class GateCheckpointTrackerTests(unittest.TestCase):
 
         self.assertEqual(self.tracker.gate_index, 0)
         self.assertEqual(self.tracker.state, GateState.ALIGN)
-        self.assertEqual(self.tracker.last_verdict, "FN")
         self.assertEqual(
             self.tracker.last_event,
             "expected_pair_lost_continue_alignment",

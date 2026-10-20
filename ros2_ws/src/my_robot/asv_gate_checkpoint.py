@@ -92,8 +92,6 @@ class GateCheckpointTracker:
         pass_line_clearance=0.6,
         maximum_cross_track=0.65,
         pass_confirm_frames=3,
-        camera_horizontal_fov=1.047,
-        maximum_visible_range=12.0,
     ):
         if expected_gate_count <= 0 or expected_gate_count > len(expected_gates):
             raise ValueError("expected_gate_count must fit the expected gate list")
@@ -112,8 +110,6 @@ class GateCheckpointTracker:
         self.pass_line_clearance = pass_line_clearance
         self.maximum_cross_track = maximum_cross_track
         self.pass_confirm_frames = pass_confirm_frames
-        self.camera_horizontal_fov = camera_horizontal_fov
-        self.maximum_visible_range = maximum_visible_range
 
         self.gate_index = 0
         self.state = GateState.SEARCH
@@ -121,11 +117,7 @@ class GateCheckpointTracker:
         self.centered_frame_count = 0
         self.pass_confirm_count = 0
         self.last_event = "waiting_for_gate"
-        self.last_verdict = "TN"
-        self.last_ground_truth_visible = False
-        self.last_pair_detected = False
         self.last_observed_pair = None
-        self.classification_counts = {"TP": 0, "FP": 0, "FN": 0, "TN": 0}
 
     @property
     def current_gate(self):
@@ -153,18 +145,7 @@ class GateCheckpointTracker:
         gate = self.current_gate
         candidates = self._candidate_pairs(colors, position, heading)
         observed_pair = self._match_expected_gate(candidates, gate)
-        ground_truth_visible = self._is_gate_visible(gate, position, heading)
-        pair_detected = observed_pair is not None
-        if ground_truth_visible:
-            verdict = "TP" if pair_detected else "FN"
-        else:
-            verdict = "FP" if pair_detected else "TN"
-
-        self.last_verdict = verdict
-        self.last_ground_truth_visible = ground_truth_visible
-        self.last_pair_detected = pair_detected
         self.last_observed_pair = observed_pair
-        self.classification_counts[verdict] += 1
 
         if observed_pair is None:
             self.stable_frame_count = 0
@@ -309,27 +290,6 @@ class GateCheckpointTracker:
             return None
         return min(ranked, key=lambda item: item[0])[1]
 
-    def _is_gate_visible(self, gate, position, heading):
-        if gate is None:
-            return False
-        center = self.gate_center(gate)
-        delta_x = center[0] - position[0]
-        delta_y = center[1] - position[1]
-        distance = math.hypot(delta_x, delta_y)
-        bearing = self._camera_bearing(delta_x, delta_y, heading)
-        return (
-            distance <= self.maximum_visible_range
-            and abs(bearing) <= self.camera_horizontal_fov / 2.0
-        )
-
-    @staticmethod
-    def _camera_bearing(delta_x, delta_y, heading):
-        world_bearing = math.atan2(delta_y, delta_x)
-        return math.atan2(
-            math.sin(heading - world_bearing),
-            math.cos(heading - world_bearing),
-        )
-
     @staticmethod
     def _project_detection(detection, position, heading):
         world_heading = heading - detection["bearing"]
@@ -346,10 +306,6 @@ class GateCheckpointTracker:
             "gate_count": self.expected_gate_count,
             "state": self.state.value,
             "event": self.last_event,
-            "verdict": self.last_verdict,
-            "ground_truth_visible": self.last_ground_truth_visible,
-            "pair_detected": self.last_pair_detected,
-            "classification_counts": dict(self.classification_counts),
             "gate": None
             if gate is None
             else {

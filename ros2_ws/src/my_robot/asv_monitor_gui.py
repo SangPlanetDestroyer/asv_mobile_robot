@@ -146,7 +146,6 @@ class AsvMonitorGui:
         if gate is None:
             self.gate_label.configure(text="FSM gate: semua checkpoint selesai")
             return
-        visibility = "in-FOV" if self.gate_debug.get("ground_truth_visible") else "out-of-FOV"
         observed = self.gate_debug.get("observed_pair")
         observed_text = "tidak ada pasangan cocok"
         if observed:
@@ -154,16 +153,12 @@ class AsvMonitorGui:
                 f"estimasi merah=({observed['red'][0]:.1f}, {observed['red'][1]:.1f}), "
                 f"hijau=({observed['green'][0]:.1f}, {observed['green'][1]:.1f})"
             )
-        counts = self.gate_debug.get("classification_counts", {})
         self.gate_label.configure(
             text=(
                 f"{gate['id']} {self.gate_debug['state']} | "
-                f"{self.gate_debug['verdict']} ({visibility}) | "
                 f"ref merah={tuple(round(v, 2) for v in gate['red'])}, "
                 f"hijau={tuple(round(v, 2) for v in gate['green'])} | "
-                f"{observed_text} | TP/FP/FN/TN="
-                f"{counts.get('TP', 0)}/{counts.get('FP', 0)}/"
-                f"{counts.get('FN', 0)}/{counts.get('TN', 0)}"
+                f"{observed_text}"
             )
         )
 
@@ -223,10 +218,7 @@ class AsvMonitorGui:
                 )
 
         if gate:
-            overlay = (
-                f"{gate['id']} {self.gate_debug.get('state', '')} "
-                f"{self.gate_debug.get('verdict', '')}"
-            )
+            overlay = f"{gate['id']} {self.gate_debug.get('state', '')}"
             draw.rectangle((4, image.size[1] - 24, 240, image.size[1] - 4), fill="black")
             draw.text((8, image.size[1] - 22), overlay, fill="white")
         return image

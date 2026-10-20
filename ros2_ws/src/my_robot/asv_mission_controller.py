@@ -9,10 +9,10 @@ from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from sensor_msgs.msg import Image, Imu
+from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
-from asv_gate_checkpoint import GateCheckpointTracker
+from asv_gate_checkpoint import GateCheckpointTracker, GateState
 
 
 class MissionState(Enum):
@@ -129,6 +129,7 @@ class AsvMissionController(Node):
         self.declare_parameter("docking_hold_time", 4.0)
         self.declare_parameter("require_vision_for_tasks", False)
         self.declare_parameter("expected_gate_count", 10)
+        self.declare_parameter("spawn_pose", [-4.47, -11.0, 1.5708])
 
         self.waypoints = self._pair_parameter("waypoints")
         self.surface_pose = self._pair_parameter("surface_imaging_pose")[0]
@@ -143,6 +144,10 @@ class AsvMissionController(Node):
         self.imaging_hold_time = self.get_parameter("imaging_hold_time").value
         self.docking_hold_time = self.get_parameter("docking_hold_time").value
         self.require_vision_for_tasks = self.get_parameter("require_vision_for_tasks").value
+        spawn_pose = list(self.get_parameter("spawn_pose").value)
+        if len(spawn_pose) != 3:
+            raise ValueError("Parameter spawn_pose harus berisi x,y,yaw")
+        self.spawn_pose = tuple(float(value) for value in spawn_pose)
         self.gate_tracker = GateCheckpointTracker(
             expected_gate_count=self.get_parameter("expected_gate_count").value
         )
@@ -150,9 +155,10 @@ class AsvMissionController(Node):
         self.state = MissionState.WAIT_FOR_SENSORS
         self.position = None
         self.heading = 0.0
+        self.odom_origin = None
+        self.odom_heading_origin = None
         self.angular_velocity = 0.0
         self.last_odom_time = None
-        self.last_imu_time = None
         self.last_image_time = None
         self.last_vision_time = None
         self.vision_detections = {}
@@ -167,8 +173,8 @@ class AsvMissionController(Node):
         self.cmd_pub = self.create_publisher(Twist, "/cmd_vel", 10)
         self.state_pub = self.create_publisher(String, "/asv/mission_state", 10)
         self.monitor_pub = self.create_publisher(String, "/asv/monitoring", 10)
+        self.gate_debug_pub = self.create_publisher(String, "/asv/gate_debug", 10)
         self.create_subscription(Odometry, "/odom", self.odom_callback, 10)
-        self.create_subscription(Imu, "/imu", self.imu_callback, 10)
         self.create_subscription(Image, "/camera/image_raw", self.image_callback, 10)
         self.create_subscription(String, "/asv/vision/detections", self.vision_callback, 10)
         self.timer = self.create_timer(0.05, self.control_callback)
@@ -187,20 +193,31 @@ class AsvMissionController(Node):
         return self.get_clock().now().nanoseconds / 1e9
 
     def odom_callback(self, message):
-        self.position = (
+        odom_position = (
             message.pose.pose.position.x,
             message.pose.pose.position.y,
         )
         q = message.pose.pose.orientation
-        self.heading = math.atan2(
+        odom_heading = math.atan2(
             2.0 * (q.w * q.z + q.x * q.y),
             1.0 - 2.0 * (q.y * q.y + q.z * q.z),
         )
-        self.last_odom_time = self.now()
+        if self.odom_origin is None:
+            self.odom_origin = odom_position
+            self.odom_heading_origin = odom_heading
 
-    def imu_callback(self, message):
-        self.angular_velocity = message.angular_velocity.z
-        self.last_imu_time = self.now()
+        local_x = odom_position[0] - self.odom_origin[0]
+        local_y = odom_position[1] - self.odom_origin[1]
+        spawn_x, spawn_y, spawn_heading = self.spawn_pose
+        self.position = (
+            spawn_x + math.cos(spawn_heading) * local_x - math.sin(spawn_heading) * local_y,
+            spawn_y + math.sin(spawn_heading) * local_x + math.cos(spawn_heading) * local_y,
+        )
+        self.heading = normalize_angle(
+            spawn_heading + odom_heading - self.odom_heading_origin
+        )
+        self.angular_velocity = message.twist.twist.angular.z
+        self.last_odom_time = self.now()
 
     def image_callback(self, _message):
         self.last_image_time = self.now()
@@ -222,14 +239,21 @@ class AsvMissionController(Node):
         ):
             return
 
+        previous_gate_index = self.gate_tracker.gate_index
         checkpoint_event = self.gate_tracker.update(
             self.vision_detections, self.position, self.heading
         )
-        if checkpoint_event in ("gate_passed", "mission_gate_checkpoints_complete"):
+        if self.gate_tracker.gate_index > previous_gate_index:
             self.get_logger().info(
                 f"Checkpoint gate {self.gate_tracker.gate_index}/"
                 f"{self.gate_tracker.expected_gate_count}: {checkpoint_event}"
             )
+        gate_debug = String()
+        gate_debug.data = json.dumps(
+            self.gate_tracker.snapshot(self.position, self.heading),
+            separators=(",", ":"),
+        )
+        self.gate_debug_pub.publish(gate_debug)
 
     def control_callback(self):
         current_time = self.now()
@@ -237,8 +261,12 @@ class AsvMissionController(Node):
             self.publish_stop()
             self.publish_monitoring(current_time)
             return
+        if self.gate_tracker.state == GateState.MISSED:
+            self.publish_stop()
+            self.publish_monitoring(current_time)
+            return
 
-        if self.position is None or self.last_odom_time is None or self.last_imu_time is None:
+        if self.position is None or self.last_odom_time is None:
             self.set_state(MissionState.WAIT_FOR_SENSORS, current_time)
             self.publish_stop()
             self.publish_monitoring(current_time)
@@ -260,10 +288,7 @@ class AsvMissionController(Node):
         self.publish_monitoring(current_time)
 
     def _sensor_stale(self, current_time):
-        return (
-            current_time - self.last_odom_time > self.sensor_timeout
-            or current_time - self.last_imu_time > self.sensor_timeout
-        )
+        return current_time - self.last_odom_time > self.sensor_timeout
 
     def _inside_geofence(self):
         minimum_x, maximum_x, minimum_y, maximum_y = self.geofence
@@ -380,6 +405,7 @@ class AsvMissionController(Node):
             f"heading={self.heading:.3f};route_index={self.route_index};"
             f"gate_state={self.gate_tracker.state.value};"
             f"gate_index={self.gate_tracker.gate_index};"
+            f"gate_verdict={self.gate_tracker.last_verdict};"
             f"gate_event={self.gate_tracker.last_event};"
             f"cross_track={self.cross_track_error:.3f};"
             f"heading_error={self.heading_error:.3f};"

@@ -77,14 +77,23 @@ Topic kamera yang tersedia adalah `/camera/image_raw` dan
 `/camera/camera_info`. Robot menerima perintah gerak melalui `/cmd_vel`.
 Eksperimen reinforcement learning dipisahkan di `reinforcement-learning/`.
 
-Controller misi mengikuti waypoint dan secara terpisah melacak checkpoint gate
-merah-hijau. FSM checkpoint memakai urutan referensi gate G01-G10 dari posisi
-bola di world: tiga gate pertama dilalui ke arah +Y, empat gate baris atas ke
-arah -X, dan tiga gate luar ke arah -Y. Posisi odometri lokal diikat ke pose
-spawn Gazebo untuk memperkirakan posisi world robot. Checkpoint hanya dihitung
-setelah pasangan gate yang diharapkan terdeteksi, didekati, lalu garis gate
-terlintasi di dalam koridor yang ditentukan. Jika garis terlintasi di luar
-koridor, FSM masuk `MISSED` dan controller berhenti.
+Controller misi menavigasi gate merah-hijau G01-G10 sebagai target utama.
+Sebelum pasangan terdeteksi, robot menuju titik staging 3,5 m di sisi masuk gate.
+Jika pasangan belum ditemukan saat tiba, robot menyapu heading ±90° mulai
+ke kanan dan berbalik arah pada batas sapuan untuk mencari bola tanpa berhenti diam;
+saat pasangan yang diharapkan terdeteksi,
+robot mengarahkan diri ke titik tengahnya lalu melewati garis gate menuju titik
+keluar. Urutan gate
+referensi dari posisi bola di world adalah tiga gate pertama ke arah +Y, empat
+gate baris atas ke arah -X, dan tiga gate luar ke arah -Y. Posisi odometri lokal
+diikat ke pose spawn Gazebo untuk memperkirakan posisi world robot. Deteksi
+pasangan memulai state `ALIGN`, tetapi checkpoint baru dihitung setelah robot
+mendekati dan melintasi garis gate di dalam koridor yang ditentukan. Jika garis
+terlintasi di luar koridor, FSM masuk `MISSED` dan controller berhenti. Jika
+bola hilang setelah pasangan gate terkunci, controller tetap menuju target gate
+berdasarkan koordinat world dan tidak kembali ke staging di belakang robot.
+Pergerakan saat ini dikendalikan oleh state FSM gate saja; sesudah semua gate
+selesai robot berhenti, tanpa melanjutkan waypoint rute atau tugas imaging.
 
 Topic `/asv/gate_debug` dan dashboard `make python-gui` menampilkan referensi
 posisi bola, estimasi posisi dari kamera, state FSM, overlay kandidat kamera,
@@ -98,6 +107,12 @@ World lapangan kiri dan kanan masing-masing memuat 10 pasangan gate
 merah-hijau. Controller default mengikuti rute lapangan kiri.
 Navigasi controller menggunakan pose dan laju sudut dari `/odom`; IMU tersedia
 sebagai sensor simulasi tambahan tetapi tidak menjadi prasyarat misi.
+Untuk koreksi arah lebih dari `turn_in_place_threshold` (default 0,35 rad,
+sekitar 20 derajat), controller memutar robot di tempat dengan kemudi
+diferensial (`linear.x = 0` dan `angular.z` menuju target). Setelah error arah
+turun di bawah ambang itu, robot melanjutkan bergerak maju sambil mengoreksi
+arah. Jika target tepat di belakang robot, controller memilih putaran kiri
+agar arah pencarian tetap konsisten dengan posisi gate merah pada lintasan kiri.
 
 ## Perintah Make
 

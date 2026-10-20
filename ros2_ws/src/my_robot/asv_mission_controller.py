@@ -33,6 +33,13 @@ def normalize_angle(angle):
     return math.atan2(math.sin(angle), math.cos(angle))
 
 
+def normalize_angle_prefer_left(angle):
+    normalized = normalize_angle(angle)
+    if abs(abs(normalized) - math.pi) <= 0.1:
+        return math.pi
+    return normalized
+
+
 def project_onto_segment(position, start, end):
     segment_x = end[0] - start[0]
     segment_y = end[1] - start[1]
@@ -105,6 +112,94 @@ def find_lookahead_target(position, waypoints, route_index, lookahead):
     return path[-1], best_cross_track
 
 
+def compute_drive_command(
+    cruise_speed,
+    speed_scale,
+    distance,
+    lookahead,
+    heading_error,
+    angular_velocity,
+    max_angular_speed,
+    turn_in_place_threshold,
+):
+    if abs(heading_error) > turn_in_place_threshold:
+        angular_command = clamp(
+            2.0 * heading_error - 0.15 * angular_velocity,
+            -max_angular_speed,
+            max_angular_speed,
+        )
+        return 0.0, angular_command
+
+    if distance < lookahead:
+        speed_scale *= clamp(distance / lookahead, 0.25, 1.0)
+    linear_speed = cruise_speed * speed_scale
+    angular_command = clamp(
+        2.0 * linear_speed * math.sin(heading_error) / max(distance, 0.1)
+        - 0.15 * angular_velocity,
+        -max_angular_speed,
+        max_angular_speed,
+    )
+    return linear_speed, angular_command
+
+
+def gate_navigation_target(gate, gate_state, approach_distance=3.5, exit_distance=1.2):
+    if gate_state in (GateState.COMPLETE, GateState.MISSED):
+        return None
+
+    center_x = (gate["red"][0] + gate["green"][0]) / 2.0
+    center_y = (gate["red"][1] + gate["green"][1]) / 2.0
+    direction_x, direction_y = gate["direction"]
+
+    if gate_state == GateState.SEARCH:
+        offset = -approach_distance
+    elif gate_state == GateState.ALIGN:
+        offset = 0.0
+    elif gate_state == GateState.APPROACH:
+        offset = 0.0
+    elif gate_state == GateState.VERIFY_PASS:
+        offset = exit_distance
+    else:
+        return None
+
+    return (
+        center_x + direction_x * offset,
+        center_y + direction_y * offset,
+    )
+
+
+def gate_search_turn(
+    gate,
+    heading,
+    angular_velocity,
+    scan_direction,
+    scanning,
+    sweep_limit=math.pi / 2.0,
+    scan_speed=0.25,
+    max_angular_speed=1.2,
+):
+    direction_x, direction_y = gate["direction"]
+    gate_heading = math.atan2(direction_y, direction_x)
+    heading_error = normalize_angle_prefer_left(gate_heading - heading)
+    if not scanning and abs(heading_error) > 0.08:
+        return (
+            clamp(
+                2.0 * heading_error - 0.15 * angular_velocity,
+                -max_angular_speed,
+                max_angular_speed,
+            ),
+            scan_direction,
+            False,
+        )
+
+    scanning = True
+    scan_offset = normalize_angle(heading - gate_heading)
+    if scan_offset >= sweep_limit:
+        scan_direction = -1
+    elif scan_offset <= -sweep_limit:
+        scan_direction = 1
+    return scan_direction * scan_speed, scan_direction, scanning
+
+
 class AsvMissionController(Node):
     def __init__(self):
         super().__init__("asv_mission_controller")
@@ -120,8 +215,10 @@ class AsvMissionController(Node):
         self.declare_parameter("underwater_imaging_pose", [-25.0, -7.5])
         self.declare_parameter("docking_pose", [-4.47, -11.0])
         self.declare_parameter("lookahead_distance", 1.2)
+        self.declare_parameter("gate_staging_tolerance", 1.0)
         self.declare_parameter("cruise_speed", 0.55)
         self.declare_parameter("max_angular_speed", 1.2)
+        self.declare_parameter("turn_in_place_threshold", 0.35)
         self.declare_parameter("geofence", [-28.5, 28.5, -13.5, 13.5])
         self.declare_parameter("sensor_timeout", 1.0)
         self.declare_parameter("mission_timeout", 900.0)
@@ -136,8 +233,10 @@ class AsvMissionController(Node):
         self.underwater_pose = self._pair_parameter("underwater_imaging_pose")[0]
         self.docking_pose = self._pair_parameter("docking_pose")[0]
         self.lookahead = self.get_parameter("lookahead_distance").value
+        self.gate_staging_tolerance = self.get_parameter("gate_staging_tolerance").value
         self.cruise_speed = self.get_parameter("cruise_speed").value
         self.max_angular_speed = self.get_parameter("max_angular_speed").value
+        self.turn_in_place_threshold = self.get_parameter("turn_in_place_threshold").value
         self.geofence = self.get_parameter("geofence").value
         self.sensor_timeout = self.get_parameter("sensor_timeout").value
         self.mission_timeout = self.get_parameter("mission_timeout").value
@@ -169,6 +268,9 @@ class AsvMissionController(Node):
         self.cross_track_error = 0.0
         self.heading_error = 0.0
         self.target_distance = 0.0
+        self.search_scan_direction = 1
+        self.search_scanning = False
+        self.search_scan_gate_index = 0
 
         self.cmd_pub = self.create_publisher(Twist, "/cmd_vel", 10)
         self.state_pub = self.create_publisher(String, "/asv/mission_state", 10)
@@ -180,7 +282,8 @@ class AsvMissionController(Node):
         self.timer = self.create_timer(0.05, self.control_callback)
 
         self.get_logger().info(
-            f"ASV mission controller aktif dengan {len(self.waypoints)} waypoint"
+            "ASV mission controller aktif dalam mode FSM gate "
+            f"dengan {self.gate_tracker.expected_gate_count} checkpoint"
         )
 
     def _pair_parameter(self, name):
@@ -302,18 +405,24 @@ class AsvMissionController(Node):
             self.set_state(MissionState.FOLLOW_ROUTE, current_time)
 
         if self.state == MissionState.FOLLOW_ROUTE:
-            if self.route_index >= len(self.waypoints):
-                self.set_state(MissionState.SURFACE_IMAGING, current_time)
-            else:
-                target, self.cross_track_error = find_lookahead_target(
-                    self.position,
-                    self.waypoints,
-                    self.route_index,
-                    self.lookahead,
-                )
+            gate = self.gate_tracker.current_gate
+            if gate is None or self.gate_tracker.state == GateState.COMPLETE:
+                self.set_state(MissionState.FINISHED, current_time)
+                self.publish_stop()
+                return
+
+            gate_state = self.gate_tracker.state
+            target = gate_navigation_target(gate, gate_state)
+            if gate_state == GateState.SEARCH:
+                if self.distance_to(target) < self.gate_staging_tolerance:
+                    self.face_gate_direction(gate)
+                else:
+                    self.follow_target(target)
+            elif target is not None:
                 self.follow_target(target)
-                if self.distance_to(self.waypoints[self.route_index]) < 0.65:
-                    self.route_index += 1
+            else:
+                self.publish_stop()
+            return
 
         elif self.state == MissionState.SURFACE_IMAGING:
             self.handle_imaging(self.surface_pose, "green", MissionState.UNDERWATER_IMAGING, current_time)
@@ -325,21 +434,45 @@ class AsvMissionController(Node):
     def follow_target(self, target):
         distance = self.distance_to(target)
         target_heading = math.atan2(target[1] - self.position[1], target[0] - self.position[0])
-        heading_error = normalize_angle(target_heading - self.heading)
+        heading_error = normalize_angle_prefer_left(target_heading - self.heading)
         self.heading_error = heading_error
         self.target_distance = distance
         speed_scale = clamp(1.0 - abs(heading_error) / 1.5, 0.2, 1.0)
-        if distance < self.lookahead:
-            speed_scale *= clamp(distance / self.lookahead, 0.25, 1.0)
+        linear_speed, angular_speed = compute_drive_command(
+            self.cruise_speed,
+            speed_scale,
+            distance,
+            self.lookahead,
+            heading_error,
+            self.angular_velocity,
+            self.max_angular_speed,
+            self.turn_in_place_threshold,
+        )
 
         command = Twist()
-        command.linear.x = self.cruise_speed * speed_scale
-        command.angular.z = clamp(
-            2.0 * command.linear.x * math.sin(heading_error) / max(distance, 0.1)
-            - 0.15 * self.angular_velocity,
-            -self.max_angular_speed,
-            self.max_angular_speed,
+        command.linear.x = linear_speed
+        command.angular.z = angular_speed
+        self.cmd_pub.publish(command)
+
+    def face_gate_direction(self, gate):
+        if self.search_scan_gate_index != self.gate_tracker.gate_index:
+            self.search_scan_gate_index = self.gate_tracker.gate_index
+            self.search_scan_direction = 1
+            self.search_scanning = False
+        (
+            angular_speed,
+            self.search_scan_direction,
+            self.search_scanning,
+        ) = gate_search_turn(
+            gate,
+            self.heading,
+            self.angular_velocity,
+            self.search_scan_direction,
+            self.search_scanning,
+            max_angular_speed=self.max_angular_speed,
         )
+        command = Twist()
+        command.angular.z = angular_speed
         self.cmd_pub.publish(command)
 
     def handle_imaging(self, target, color, next_state, current_time):

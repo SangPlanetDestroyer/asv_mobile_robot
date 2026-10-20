@@ -173,8 +173,16 @@ class GateCheckpointTracker:
                 self.last_event = "expected_gate_not_detected"
             elif self.state == GateState.VERIFY_PASS:
                 return self._verify_robot_crossed_gate(gate, position)
+            elif self.state == GateState.ALIGN:
+                self.last_event = "expected_pair_lost_continue_alignment"
+            elif self.state == GateState.APPROACH:
+                if math.dist(position, self.gate_center(gate)) <= self.near_range:
+                    self.state = GateState.VERIFY_PASS
+                    self.pass_confirm_count = 0
+                    self.last_event = "close_approach_confirmed_without_pair"
+                else:
+                    self.last_event = "approaching_expected_gate_without_pair"
             else:
-                self.state = GateState.SEARCH
                 self.last_event = "expected_pair_lost"
             return None
 

@@ -9,7 +9,7 @@ setup(
     name=package_name,
     version="0.1.0",
     packages=[],
-    py_modules=["asv_mission_controller", "asv_vision"],
+    py_modules=["asv_gate_checkpoint", "asv_mission_controller", "asv_vision"],
     data_files=[
         (
             "share/ament_index/resource_index/packages",

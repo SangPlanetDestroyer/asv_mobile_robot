@@ -23,6 +23,7 @@ def generate_launch_description():
 
     robot_description = urdf_path.read_text(encoding="utf-8")
     enable_mission_controller = LaunchConfiguration("enable_mission_controller")
+    enable_motion_test = LaunchConfiguration("enable_motion_test")
     gui = LaunchConfiguration("gui")
     gazebo_resource_path = SetEnvironmentVariable(
         name="GZ_SIM_RESOURCE_PATH",
@@ -92,6 +93,23 @@ def generate_launch_description():
         ),
     )
 
+    motion_test = Node(
+        package=package_name,
+        executable="asv_motion_test",
+        name="asv_motion_test",
+        output="screen",
+        parameters=[{"use_sim_time": True}],
+        condition=IfCondition(enable_motion_test),
+    )
+
+    motion_test_gui = Node(
+        package=package_name,
+        executable="asv_monitor_gui",
+        name="asv_monitor_gui",
+        output="screen",
+        condition=IfCondition(enable_motion_test),
+    )
+
     vision_node = Node(
         package=package_name,
         executable="asv_vision",
@@ -138,6 +156,7 @@ def generate_launch_description():
     return LaunchDescription(
         [
             DeclareLaunchArgument("enable_mission_controller", default_value="true"),
+            DeclareLaunchArgument("enable_motion_test", default_value="false"),
             DeclareLaunchArgument("gui", default_value="false"),
             gazebo_resource_path,
             gz_sim_headless,
@@ -147,5 +166,7 @@ def generate_launch_description():
             *bridge_nodes,
             vision_node,
             mission_controller,
+            motion_test,
+            motion_test_gui,
         ]
     )

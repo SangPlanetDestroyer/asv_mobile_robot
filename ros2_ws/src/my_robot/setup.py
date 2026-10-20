@@ -13,6 +13,7 @@ setup(
         "asv_gate_checkpoint",
         "asv_mission_controller",
         "asv_monitor_gui",
+        "asv_motion_test",
         "asv_vision",
     ],
     data_files=[
@@ -37,6 +38,7 @@ setup(
         "console_scripts": [
             "asv_mission_controller = asv_mission_controller:main",
             "asv_monitor_gui = asv_monitor_gui:main",
+            "asv_motion_test = asv_motion_test:main",
             "asv_vision = asv_vision:main",
         ],
     },

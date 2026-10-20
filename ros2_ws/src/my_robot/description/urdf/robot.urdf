@@ -203,14 +203,6 @@
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <inertia ixx="0.00001" ixy="0" ixz="0" iyy="0.00001" iyz="0" izz="0.00001"/>
     </inertial>
-    <visual>
-      <geometry>
-        <box size="0.025 0.025 0.025"/>
-      </geometry>
-      <material name="CameraMaterial">
-        <color rgba="0.05 0.05 0.05 1"/>
-      </material>
-    </visual>
   </link>
   <joint name="camera_joint" type="fixed">
     <parent link="base_link"/>

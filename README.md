@@ -91,7 +91,7 @@ Dari root repository, tampilkan daftar target dengan `make` atau `make help`:
 
 ```bash
 make build        # build package ROS 2 my_robot
-make test         # jalankan unit test checkpoint gate
+make test         # jalankan unit test package ROS
 make headless     # jalankan robot dengan Gazebo headless
 make gazebo-gui   # jalankan robot dengan GUI Gazebo
 make python-gui   # jalankan dashboard monitor Python

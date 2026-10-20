@@ -17,4 +17,11 @@ if [[ ! -f "$ros_workspace/install/setup.zsh" ]]; then
 fi
 
 source "$ros_workspace/install/setup.zsh"
-exec ros2 run my_robot asv_monitor_gui "$@"
+gui_executable="$ros_workspace/install/my_robot/lib/my_robot/asv_monitor_gui"
+if [[ ! -x "$gui_executable" ]]; then
+  print -u2 "Executable dashboard tidak ditemukan: $gui_executable"
+  print -u2 "Jalankan: make build"
+  exit 1
+fi
+
+exec "$gui_executable" "$@"

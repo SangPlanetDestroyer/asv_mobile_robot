@@ -12,6 +12,8 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image, Imu
 from std_msgs.msg import String
 
+from asv_gate_checkpoint import GateCheckpointTracker
+
 
 class MissionState(Enum):
     WAIT_FOR_SENSORS = "WAIT_FOR_SENSORS"
@@ -29,6 +31,78 @@ def clamp(value, minimum, maximum):
 
 def normalize_angle(angle):
     return math.atan2(math.sin(angle), math.cos(angle))
+
+
+def project_onto_segment(position, start, end):
+    segment_x = end[0] - start[0]
+    segment_y = end[1] - start[1]
+    length_squared = segment_x * segment_x + segment_y * segment_y
+    if length_squared == 0.0:
+        projection = start
+        fraction = 0.0
+    else:
+        fraction = clamp(
+            ((position[0] - start[0]) * segment_x + (position[1] - start[1]) * segment_y)
+            / length_squared,
+            0.0,
+            1.0,
+        )
+        projection = (
+            start[0] + fraction * segment_x,
+            start[1] + fraction * segment_y,
+        )
+    distance = math.hypot(position[0] - projection[0], position[1] - projection[1])
+    return projection, distance
+
+
+def find_lookahead_target(position, waypoints, route_index, lookahead):
+    if route_index == 0:
+        path = [position, *waypoints]
+    else:
+        path = waypoints[route_index - 1 :]
+
+    if len(path) < 2:
+        return waypoints[-1], 0.0
+
+    candidate_segments = range(min(len(path) - 1, 3))
+    best_segment = 0
+    best_projection = path[0]
+    best_distance = float("inf")
+    best_cross_track = 0.0
+
+    for segment_index in candidate_segments:
+        start = path[segment_index]
+        end = path[segment_index + 1]
+        projection, distance = project_onto_segment(position, start, end)
+        if distance < best_distance:
+            segment_x = end[0] - start[0]
+            segment_y = end[1] - start[1]
+            segment_length = math.hypot(segment_x, segment_y)
+            cross = segment_x * (position[1] - projection[1]) - segment_y * (
+                position[0] - projection[0]
+            )
+            best_segment = segment_index
+            best_projection = projection
+            best_distance = distance
+            best_cross_track = cross / segment_length if segment_length else 0.0
+
+    target = best_projection
+    remaining = lookahead
+    for segment_index in range(best_segment, len(path) - 1):
+        start = target if segment_index == best_segment else path[segment_index]
+        end = path[segment_index + 1]
+        segment_length = math.hypot(end[0] - start[0], end[1] - start[1])
+        if segment_length >= remaining and segment_length > 0.0:
+            ratio = remaining / segment_length
+            target = (
+                start[0] + ratio * (end[0] - start[0]),
+                start[1] + ratio * (end[1] - start[1]),
+            )
+            return target, best_cross_track
+        remaining -= segment_length
+        target = end
+
+    return path[-1], best_cross_track
 
 
 class AsvMissionController(Node):
@@ -54,6 +128,7 @@ class AsvMissionController(Node):
         self.declare_parameter("imaging_hold_time", 3.0)
         self.declare_parameter("docking_hold_time", 4.0)
         self.declare_parameter("require_vision_for_tasks", False)
+        self.declare_parameter("expected_gate_count", 10)
 
         self.waypoints = self._pair_parameter("waypoints")
         self.surface_pose = self._pair_parameter("surface_imaging_pose")[0]
@@ -68,6 +143,9 @@ class AsvMissionController(Node):
         self.imaging_hold_time = self.get_parameter("imaging_hold_time").value
         self.docking_hold_time = self.get_parameter("docking_hold_time").value
         self.require_vision_for_tasks = self.get_parameter("require_vision_for_tasks").value
+        self.gate_tracker = GateCheckpointTracker(
+            expected_gate_count=self.get_parameter("expected_gate_count").value
+        )
 
         self.state = MissionState.WAIT_FOR_SENSORS
         self.position = None
@@ -82,6 +160,9 @@ class AsvMissionController(Node):
         self.state_start_time = None
         self.route_index = 0
         self.imaging_pose_reached = False
+        self.cross_track_error = 0.0
+        self.heading_error = 0.0
+        self.target_distance = 0.0
 
         self.cmd_pub = self.create_publisher(Twist, "/cmd_vel", 10)
         self.state_pub = self.create_publisher(String, "/asv/mission_state", 10)
@@ -130,6 +211,25 @@ class AsvMissionController(Node):
             self.last_vision_time = self.now()
         except json.JSONDecodeError:
             self.get_logger().warning("Menerima data vision yang tidak valid")
+            return
+
+        current_time = self.now()
+        if (
+            self.state in (MissionState.FAIL_SAFE, MissionState.FINISHED)
+            or self.position is None
+            or self.last_odom_time is None
+            or current_time - self.last_odom_time > self.sensor_timeout
+        ):
+            return
+
+        checkpoint_event = self.gate_tracker.update(
+            self.vision_detections, self.position, self.heading
+        )
+        if checkpoint_event in ("gate_passed", "mission_gate_checkpoints_complete"):
+            self.get_logger().info(
+                f"Checkpoint gate {self.gate_tracker.gate_index}/"
+                f"{self.gate_tracker.expected_gate_count}: {checkpoint_event}"
+            )
 
     def control_callback(self):
         current_time = self.now()
@@ -180,7 +280,13 @@ class AsvMissionController(Node):
             if self.route_index >= len(self.waypoints):
                 self.set_state(MissionState.SURFACE_IMAGING, current_time)
             else:
-                self.follow_target(self.waypoints[self.route_index])
+                target, self.cross_track_error = find_lookahead_target(
+                    self.position,
+                    self.waypoints,
+                    self.route_index,
+                    self.lookahead,
+                )
+                self.follow_target(target)
                 if self.distance_to(self.waypoints[self.route_index]) < 0.65:
                     self.route_index += 1
 
@@ -195,6 +301,8 @@ class AsvMissionController(Node):
         distance = self.distance_to(target)
         target_heading = math.atan2(target[1] - self.position[1], target[0] - self.position[0])
         heading_error = normalize_angle(target_heading - self.heading)
+        self.heading_error = heading_error
+        self.target_distance = distance
         speed_scale = clamp(1.0 - abs(heading_error) / 1.5, 0.2, 1.0)
         if distance < self.lookahead:
             speed_scale *= clamp(distance / self.lookahead, 0.25, 1.0)
@@ -202,7 +310,8 @@ class AsvMissionController(Node):
         command = Twist()
         command.linear.x = self.cruise_speed * speed_scale
         command.angular.z = clamp(
-            2.0 * heading_error - 0.15 * self.angular_velocity,
+            2.0 * command.linear.x * math.sin(heading_error) / max(distance, 0.1)
+            - 0.15 * self.angular_velocity,
             -self.max_angular_speed,
             self.max_angular_speed,
         )
@@ -268,7 +377,13 @@ class AsvMissionController(Node):
         x, y = self.position if self.position is not None else (float("nan"), float("nan"))
         monitor_message.data = (
             f"state={self.state.value};x={x:.3f};y={y:.3f};"
-            f"heading={self.heading:.3f};route_index={self.route_index};elapsed={elapsed:.1f}"
+            f"heading={self.heading:.3f};route_index={self.route_index};"
+            f"gate_state={self.gate_tracker.state.value};"
+            f"gate_index={self.gate_tracker.gate_index};"
+            f"gate_event={self.gate_tracker.last_event};"
+            f"cross_track={self.cross_track_error:.3f};"
+            f"heading_error={self.heading_error:.3f};"
+            f"target_distance={self.target_distance:.3f};elapsed={elapsed:.1f}"
         )
         self.monitor_pub.publish(monitor_message)
 

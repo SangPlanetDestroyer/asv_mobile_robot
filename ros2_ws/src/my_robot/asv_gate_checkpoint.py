@@ -70,11 +70,7 @@ LEFT_LANE_GATES = (
 
 class GateState(Enum):
     SEARCH = "SEARCH"
-    ALIGN = "ALIGN"
-    APPROACH = "APPROACH"
-    VERIFY_PASS = "VERIFY_PASS"
-    COMPLETE = "COMPLETE"
-    MISSED = "MISSED"
+    DRIVE = "DRIVE"
 
 
 class GateCheckpointTracker:
@@ -82,11 +78,11 @@ class GateCheckpointTracker:
         self,
         expected_gate_count=10,
         expected_gates=LEFT_LANE_GATES,
-        stable_frames=3,
         centered_bearing=0.2,
         maximum_pair_vertical_delta=0.25,
         minimum_pair_width=0.04,
         maximum_pair_range_delta=1.0,
+        maximum_pair_diameter_ratio=1.5,
         ball_match_tolerance=1.5,
         near_range=2.0,
         pass_line_clearance=0.6,
@@ -95,16 +91,16 @@ class GateCheckpointTracker:
     ):
         if expected_gate_count <= 0 or expected_gate_count > len(expected_gates):
             raise ValueError("expected_gate_count must fit the expected gate list")
-        if stable_frames <= 0 or pass_confirm_frames <= 0:
-            raise ValueError("frame thresholds must be positive")
+        if pass_confirm_frames <= 0:
+            raise ValueError("pass confirmation frame threshold must be positive")
 
         self.expected_gates = tuple(expected_gates[:expected_gate_count])
         self.expected_gate_count = expected_gate_count
-        self.stable_frames = stable_frames
         self.centered_bearing = centered_bearing
         self.maximum_pair_vertical_delta = maximum_pair_vertical_delta
         self.minimum_pair_width = minimum_pair_width
         self.maximum_pair_range_delta = maximum_pair_range_delta
+        self.maximum_pair_diameter_ratio = maximum_pair_diameter_ratio
         self.ball_match_tolerance = ball_match_tolerance
         self.near_range = near_range
         self.pass_line_clearance = pass_line_clearance
@@ -113,9 +109,9 @@ class GateCheckpointTracker:
 
         self.gate_index = 0
         self.state = GateState.SEARCH
-        self.stable_frame_count = 0
-        self.centered_frame_count = 0
         self.pass_confirm_count = 0
+        self.pass_tracking = False
+        self.checkpoint_missed = False
         self.last_event = "waiting_for_gate"
         self.last_observed_pair = None
 
@@ -133,7 +129,7 @@ class GateCheckpointTracker:
         )
 
     def update(self, colors, position, heading):
-        if self.state in (GateState.COMPLETE, GateState.MISSED):
+        if self.current_gate is None or self.checkpoint_missed:
             return None
         if (
             position is None
@@ -147,61 +143,36 @@ class GateCheckpointTracker:
         observed_pair = self._match_expected_gate(candidates, gate)
         self.last_observed_pair = observed_pair
 
+        if self.state == GateState.DRIVE:
+            previous_gate_index = self.gate_index
+            if math.dist(position, self.gate_center(gate)) <= self.near_range:
+                self.pass_tracking = True
+            checkpoint_event = None
+            if self.pass_tracking:
+                checkpoint_event = self._update_checkpoint(gate, position)
+            if self.gate_index != previous_gate_index or self.checkpoint_missed:
+                return checkpoint_event
+
         if observed_pair is None:
-            self.stable_frame_count = 0
-            self.centered_frame_count = 0
             if self.state == GateState.SEARCH:
                 self.last_event = "expected_gate_not_detected"
-            elif self.state == GateState.VERIFY_PASS:
-                return self._verify_robot_crossed_gate(gate, position)
-            elif self.state == GateState.ALIGN:
-                self.last_event = "expected_pair_lost_continue_alignment"
-            elif self.state == GateState.APPROACH:
-                if math.dist(position, self.gate_center(gate)) <= self.near_range:
-                    self.state = GateState.VERIFY_PASS
-                    self.pass_confirm_count = 0
-                    self.last_event = "close_approach_confirmed_without_pair"
-                else:
-                    self.last_event = "approaching_expected_gate_without_pair"
             else:
-                self.last_event = "expected_pair_lost"
+                self.last_event = "expected_pair_lost_continue_drive"
             return None
 
         if self.state == GateState.SEARCH:
-            self.state = GateState.ALIGN
-            self.stable_frame_count = 1
-            self.last_event = "expected_pair_found"
+            if abs(observed_pair["bearing"]) > self.centered_bearing:
+                self.last_event = "expected_pair_found_off_center_continue_scan"
+                return None
+            self.state = GateState.DRIVE
+            self.last_event = "expected_pair_centered_drive"
             return None
 
-        self.stable_frame_count += 1
-        if self.state == GateState.ALIGN:
-            if abs(observed_pair["bearing"]) <= self.centered_bearing:
-                self.centered_frame_count += 1
-            else:
-                self.centered_frame_count = 0
-            if (
-                self.stable_frame_count >= self.stable_frames
-                and self.centered_frame_count >= 2
-            ):
-                self.state = GateState.APPROACH
-                self.last_event = "expected_pair_aligned"
-            return None
-
-        if self.state == GateState.APPROACH:
-            distance = math.dist(position, self.gate_center(gate))
-            if distance <= self.near_range:
-                self.state = GateState.VERIFY_PASS
-                self.pass_confirm_count = 0
-                self.last_event = "close_approach_confirmed"
-            else:
-                self.last_event = "approaching_expected_gate"
-            return None
-
-        if self.state == GateState.VERIFY_PASS:
-            return self._verify_robot_crossed_gate(gate, position)
+        if self.pass_tracking:
+            self.last_event = "confirming_gate_line_crossing"
         return None
 
-    def _verify_robot_crossed_gate(self, gate, position):
+    def _update_checkpoint(self, gate, position):
         center = self.gate_center(gate)
         direction = gate["direction"]
         delta_x = position[0] - center[0]
@@ -216,21 +187,20 @@ class GateCheckpointTracker:
                 if self.pass_confirm_count >= self.pass_confirm_frames:
                     return self._commit_checkpoint()
             else:
-                self.state = GateState.MISSED
+                self.checkpoint_missed = True
                 self.last_event = "gate_line_crossed_outside_passage"
         else:
             self.pass_confirm_count = 0
-            self.last_event = "waiting_for_expected_gate_line_crossing"
+            if self.pass_tracking:
+                self.last_event = "waiting_for_expected_gate_line_crossing"
         return None
 
     def _commit_checkpoint(self):
         passed_gate = self.current_gate
         self.gate_index += 1
-        self.stable_frame_count = 0
-        self.centered_frame_count = 0
         self.pass_confirm_count = 0
+        self.pass_tracking = False
         if self.gate_index >= self.expected_gate_count:
-            self.state = GateState.COMPLETE
             self.last_event = "all_gate_checkpoints_complete"
         else:
             self.state = GateState.SEARCH
@@ -242,6 +212,34 @@ class GateCheckpointTracker:
             return []
         reds = self._valid_detections(colors.get("red", []))
         greens = self._valid_detections(colors.get("green", []))
+        gate = self.current_gate
+        if gate is None or (not reds and not greens):
+            return []
+        if not reds or not greens:
+            visible_color = "red" if reds else "green"
+            detections = reds or greens
+            nearest = min(detections, key=lambda item: item["range"])
+            visible_world = self._project_detection(nearest, position, heading)
+            if math.dist(visible_world, gate[visible_color]) > self.ball_match_tolerance:
+                return []
+            inferred_color = "green" if visible_color == "red" else "red"
+            center = self.gate_center(gate)
+            center_bearing = self._bearing_to_target(center, position, heading)
+            pair = {
+                "red": visible_world if visible_color == "red" else gate["red"],
+                "green": visible_world if visible_color == "green" else gate["green"],
+                "bearing": center_bearing,
+                "range": nearest["range"],
+                "inferred_color": inferred_color,
+                "red_center_px": nearest.get("center_px")
+                if visible_color == "red"
+                else None,
+                "green_center_px": nearest.get("center_px")
+                if visible_color == "green"
+                else None,
+            }
+            return [pair]
+
         candidates = []
         for red in reds:
             for green in greens:
@@ -251,6 +249,12 @@ class GateCheckpointTracker:
                     continue
                 if abs(red["range"] - green["range"]) > self.maximum_pair_range_delta:
                     continue
+                if red["diameter_px"] is not None and green["diameter_px"] is not None:
+                    diameter_ratio = max(
+                        red["diameter_px"], green["diameter_px"]
+                    ) / min(red["diameter_px"], green["diameter_px"])
+                    if diameter_ratio > self.maximum_pair_diameter_ratio:
+                        continue
                 red_world = self._project_detection(red, position, heading)
                 green_world = self._project_detection(green, position, heading)
                 candidates.append(
@@ -259,6 +263,9 @@ class GateCheckpointTracker:
                         "green": green_world,
                         "bearing": (red["bearing"] + green["bearing"]) / 2.0,
                         "range": (red["range"] + green["range"]) / 2.0,
+                        "inferred_color": None,
+                        "red_center_px": red.get("center_px"),
+                        "green_center_px": green.get("center_px"),
                     }
                 )
         return candidates
@@ -266,29 +273,29 @@ class GateCheckpointTracker:
     def _match_expected_gate(self, candidates, gate):
         if not candidates or gate is None:
             return None
+        nearest = min(candidates, key=lambda candidate: candidate["range"])
         expected_red = gate["red"]
         expected_green = gate["green"]
-        ranked = []
-        for candidate in candidates:
-            red_error = math.dist(candidate["red"], expected_red)
-            green_error = math.dist(candidate["green"], expected_green)
-            if (
-                red_error <= self.ball_match_tolerance
-                and green_error <= self.ball_match_tolerance
-            ):
-                ranked.append(
-                    (
-                        red_error + green_error,
-                        {
-                            **candidate,
-                            "red_error": red_error,
-                            "green_error": green_error,
-                        },
-                    )
-                )
-        if not ranked:
+        red_error = math.dist(nearest["red"], expected_red)
+        green_error = math.dist(nearest["green"], expected_green)
+        if (
+            red_error > self.ball_match_tolerance
+            or green_error > self.ball_match_tolerance
+        ):
             return None
-        return min(ranked, key=lambda item: item[0])[1]
+        return {
+            **nearest,
+            "red_error": red_error,
+            "green_error": green_error,
+        }
+
+    @staticmethod
+    def _bearing_to_target(target, position, heading):
+        world_bearing = math.atan2(target[1] - position[1], target[0] - position[0])
+        return math.atan2(
+            math.sin(heading - world_bearing),
+            math.cos(heading - world_bearing),
+        )
 
     @staticmethod
     def _project_detection(detection, position, heading):
@@ -333,9 +340,28 @@ class GateCheckpointTracker:
                 y = float(item["y"])
                 distance = float(item["estimated_range_m"])
                 bearing = float(item.get("bearing_rad", x * (1.047 / 2.0)))
+                diameter = item.get("diameter_px")
+                diameter = None if diameter is None else float(diameter)
+                center_px = item.get("center_px")
+                if (
+                    not isinstance(center_px, (list, tuple))
+                    or len(center_px) != 2
+                ):
+                    center_px = None
+                else:
+                    center_px = [float(value) for value in center_px]
             except (KeyError, TypeError, ValueError):
                 continue
-            if not all(math.isfinite(value) for value in (x, y, distance, bearing)):
+            values = (x, y, distance, bearing)
+            if not all(math.isfinite(value) for value in values):
+                continue
+            if diameter is not None and (
+                not math.isfinite(diameter) or diameter <= 0.0
+            ):
+                continue
+            if center_px is not None and not all(
+                math.isfinite(value) for value in center_px
+            ):
                 continue
             if not -1.0 <= x <= 1.0 or not -1.0 <= y <= 1.0 or distance <= 0.0:
                 continue
@@ -345,6 +371,8 @@ class GateCheckpointTracker:
                     "y": y,
                     "range": distance,
                     "bearing": bearing,
+                    "diameter_px": diameter,
+                    "center_px": center_px,
                 }
             )
         return valid

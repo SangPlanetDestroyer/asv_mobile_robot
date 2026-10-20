@@ -149,15 +149,22 @@ class AsvMonitorGui:
         observed = self.gate_debug.get("observed_pair")
         observed_text = "tidak ada pasangan cocok"
         if observed:
+            inferred_color = observed.get("inferred_color")
+            inferred_text = (
+                "" if inferred_color is None else f" (perkiraan {inferred_color})"
+            )
             observed_text = (
                 f"estimasi merah=({observed['red'][0]:.1f}, {observed['red'][1]:.1f}), "
                 f"hijau=({observed['green'][0]:.1f}, {observed['green'][1]:.1f})"
+                f"{inferred_text}"
             )
         self.gate_label.configure(
             text=(
                 f"{gate['id']} {self.gate_debug['state']} | "
                 f"ref merah={tuple(round(v, 2) for v in gate['red'])}, "
                 f"hijau={tuple(round(v, 2) for v in gate['green'])} | "
+                f"titik tengah=({gate['center'][0]:.2f}, "
+                f"{gate['center'][1]:.2f}) | "
                 f"{observed_text}"
             )
         )
@@ -165,6 +172,14 @@ class AsvMonitorGui:
     def _annotate_frame(self, frame):
         image = frame_to_pil_image(frame)
         draw = ImageDraw.Draw(image)
+        image_width, image_height = image.size
+        center_x = image_width // 2
+        draw.line(
+            (center_x, 0, center_x, image_height - 1),
+            fill=(255, 255, 0),
+            width=2,
+        )
+        draw.text((center_x + 4, 4), "TENGAH | MERAH KIRI - HIJAU KANAN", fill=(255, 255, 0))
         colors = {
             "red": (255, 55, 55),
             "green": (30, 230, 70),
@@ -182,15 +197,67 @@ class AsvMonitorGui:
                     outline=outline,
                     width=2,
                 )
-                label = f"{color_name[0].upper()} {detection.get('estimated_range_m', '?')}m"
+                label = (
+                    f"{color_name.upper()} candidate "
+                    f"{detection.get('estimated_range_m', '?')}m"
+                )
                 draw.text((x, max(0, y - 14)), label, fill=outline)
 
         gate = self.gate_debug.get("gate")
         robot = self.gate_debug.get("robot_position")
         heading = self.gate_debug.get("robot_heading")
         if gate and robot and heading is not None:
-            image_width, image_height = image.size
             focal_length = image_width / (2.0 * math.tan(1.047 / 2.0))
+            midpoint = gate.get("center")
+            if isinstance(midpoint, (list, tuple)) and len(midpoint) == 2:
+                midpoint_bearing = math.atan2(
+                    math.sin(
+                        heading
+                        - math.atan2(
+                            midpoint[1] - robot[1],
+                            midpoint[0] - robot[0],
+                        )
+                    ),
+                    math.cos(
+                        heading
+                        - math.atan2(
+                            midpoint[1] - robot[1],
+                            midpoint[0] - robot[0],
+                        )
+                    ),
+                )
+                if abs(midpoint_bearing) <= 1.047 / 2.0:
+                    midpoint_x = int(
+                        image_width / 2.0
+                        + focal_length * math.tan(midpoint_bearing)
+                    )
+                    draw.line(
+                        (
+                            image_width // 2,
+                            image_height - 1,
+                            midpoint_x,
+                            image_height // 2,
+                        ),
+                        fill=(255, 255, 0),
+                        width=3,
+                    )
+                    draw.ellipse(
+                        (
+                            midpoint_x - 7,
+                            image_height // 2 - 7,
+                            midpoint_x + 7,
+                            image_height // 2 + 7,
+                        ),
+                        fill=(255, 255, 0),
+                        outline=(0, 0, 0),
+                        width=2,
+                    )
+                    draw.text(
+                        (midpoint_x + 9, image_height // 2 - 8),
+                        f"MIDPOINT ({midpoint[0]:.2f}, {midpoint[1]:.2f})",
+                        fill=(255, 255, 0),
+                    )
+
             for color_name in ("red", "green"):
                 target_x, target_y = gate[color_name]
                 world_bearing = math.atan2(target_y - robot[1], target_x - robot[0])
@@ -215,6 +282,25 @@ class AsvMonitorGui:
                     (marker_x + 8, 4),
                     f"REF {color_name[0].upper()}",
                     fill=marker_color,
+                )
+
+        observed_pair = self.gate_debug.get("observed_pair")
+        if observed_pair:
+            for color_name in ("red", "green"):
+                center_px = observed_pair.get(f"{color_name}_center_px")
+                if not isinstance(center_px, (list, tuple)) or len(center_px) != 2:
+                    continue
+                ball_x, ball_y = (int(value) for value in center_px)
+                color = colors[color_name]
+                draw.ellipse(
+                    (ball_x - 9, ball_y - 9, ball_x + 9, ball_y + 9),
+                    outline=(255, 255, 0),
+                    width=3,
+                )
+                draw.text(
+                    (ball_x + 11, max(0, ball_y - 9)),
+                    f"DETECTED BALL: {color_name.upper()}",
+                    fill=(255, 255, 0),
                 )
 
         if gate:

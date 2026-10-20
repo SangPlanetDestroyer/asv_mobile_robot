@@ -79,24 +79,35 @@ Eksperimen reinforcement learning dipisahkan di `reinforcement-learning/`.
 
 Controller misi menavigasi gate merah-hijau G01-G10 sebagai target utama.
 Sebelum pasangan terdeteksi, robot menuju titik staging 3,5 m di sisi masuk gate.
-Jika pasangan belum ditemukan saat tiba, robot menyapu heading ±90° mulai
-ke kanan dan berbalik arah pada batas sapuan untuk mencari bola tanpa berhenti diam;
+Jika pasangan belum ditemukan saat tiba, robot menyapu heading hingga ±180°
+dari arah gate, lalu berbalik arah untuk mencari bola tanpa berhenti diam;
 saat pasangan yang diharapkan terdeteksi,
 robot mengarahkan diri ke titik tengahnya lalu melewati garis gate menuju titik
 keluar. Urutan gate
 referensi dari posisi bola di world adalah tiga gate pertama ke arah +Y, empat
 gate baris atas ke arah -X, dan tiga gate luar ke arah -Y. Posisi odometri lokal
 diikat ke pose spawn Gazebo untuk memperkirakan posisi world robot. Deteksi
-pasangan memulai state `ALIGN`, tetapi checkpoint baru dihitung setelah robot
-mendekati dan melintasi garis gate di dalam koridor yang ditentukan. Jika garis
-terlintasi di luar koridor, FSM masuk `MISSED` dan controller berhenti. Jika
+pasangan yang sesuai menghentikan sapuan saat titik tengahnya berada di tengah
+kamera, lalu masuk ke state `DRIVE`. Hanya ada dua mode kontrol gate:
+`SEARCH` (menuju staging dan menyapu) dan `DRIVE` (menuju gate dan melintasinya).
+Checkpoint tetap dihitung secara terpisah saat robot melintasi garis gate di
+dalam koridor yang ditentukan. Jika garis terlintasi di luar koridor, controller
+berhenti. Jika
 bola hilang setelah pasangan gate terkunci, controller tetap menuju target gate
 berdasarkan koordinat world dan tidak kembali ke staging di belakang robot.
+Saat memilih bola, controller mengutamakan pasangan terdekat yang ukuran
+lingkaran pikselnya serasi dan cocok dengan gate aktif; bola yang lebih jauh
+tidak dipakai jika pasangan terdekat tidak cocok. Jika satu warna tidak
+terdeteksi, posisi bolanya diperkirakan dari koordinat gate aktif di world.
 Pergerakan saat ini dikendalikan oleh state FSM gate saja; sesudah semua gate
 selesai robot berhenti, tanpa melanjutkan waypoint rute atau tugas imaging.
 
 Topic `/asv/gate_debug` dan dashboard `make python-gui` menampilkan referensi
 posisi bola, estimasi posisi dari kamera, state FSM, dan overlay kandidat kamera.
+Dashboard kamera menampilkan garis vertikal kuning di tengah frame sebagai
+acuan sumbu target, jalur menuju midpoint gate, dan label `DETECTED BALL` untuk
+bola dari pasangan terdekat yang dipilih controller. Bola merah di sisi kiri
+dan hijau di sisi kanan ditampilkan dengan midpoint beserta koordinatnya.
 Status misi dan checkpoint juga tersedia di `/asv/monitoring` melalui
 `gate_state`, `gate_index`, dan `gate_event`; jumlah target default adalah 10
 pasangan.
@@ -120,6 +131,7 @@ make build        # build package ROS 2 my_robot
 make test         # jalankan unit test package ROS
 make headless     # jalankan robot dengan Gazebo headless
 make gazebo-gui   # jalankan robot dengan GUI Gazebo
+make motion-test-gui # loop tes gerak + dashboard, hentikan dengan Ctrl+C
 make python-gui   # jalankan dashboard monitor Python
 ```
 
@@ -128,6 +140,12 @@ launch. Dashboard Python menampilkan kamera, odometri, status misi, dan jumlah
 kandidat bola warna. Jalankan `make python-gui` di terminal kedua setelah
 simulasi robot berjalan agar topiknya tersedia. Dashboard ini hanya untuk
 monitoring dan tidak mengirim perintah gerak.
+
+`make motion-test-gui` menjalankan Gazebo tanpa mission controller dan
+mengulang tes maju, mundur, putar kiri, lalu putar kanan. Setiap gerak
+berlangsung 1 detik pada kecepatan 0,15 m/s atau 0,3 rad/s, dengan jeda
+berhenti 0,25 detik. Dashboard dibuka otomatis dan menampilkan nama gerakan
+serta perintahnya. Tekan Ctrl+C untuk menghentikan loop.
 
 Target tambahan `make field` menjalankan world lapangan tanpa robot. Jalankan
 hanya satu simulator pada satu waktu; jangan gabungkan target `field` dengan

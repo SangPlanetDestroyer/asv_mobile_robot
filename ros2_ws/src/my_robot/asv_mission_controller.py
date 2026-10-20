@@ -142,22 +142,23 @@ def compute_drive_command(
     return linear_speed, angular_command
 
 
-def gate_navigation_target(gate, gate_state, approach_distance=3.5, exit_distance=1.2):
-    if gate_state in (GateState.COMPLETE, GateState.MISSED):
-        return None
-
+def gate_navigation_target(
+    gate,
+    gate_state,
+    pass_tracking=False,
+    approach_distance=3.5,
+    exit_distance=1.2,
+):
     center_x = (gate["red"][0] + gate["green"][0]) / 2.0
     center_y = (gate["red"][1] + gate["green"][1]) / 2.0
     direction_x, direction_y = gate["direction"]
 
     if gate_state == GateState.SEARCH:
         offset = -approach_distance
-    elif gate_state == GateState.ALIGN:
-        offset = 0.0
-    elif gate_state == GateState.APPROACH:
-        offset = 0.0
-    elif gate_state == GateState.VERIFY_PASS:
+    elif gate_state == GateState.DRIVE and pass_tracking:
         offset = exit_distance
+    elif gate_state == GateState.DRIVE:
+        offset = 0.0
     else:
         return None
 
@@ -173,13 +174,17 @@ def gate_search_turn(
     angular_velocity,
     scan_direction,
     scanning,
-    sweep_limit=math.pi / 2.0,
+    scan_offset=0.0,
+    heading_delta=0.0,
+    sweep_limit=math.pi,
     scan_speed=0.25,
     max_angular_speed=1.2,
 ):
     direction_x, direction_y = gate["direction"]
     gate_heading = math.atan2(direction_y, direction_x)
-    heading_error = normalize_angle_prefer_left(gate_heading - heading)
+    scan_start_offset = -scan_direction * sweep_limit
+    scan_start_heading = gate_heading + scan_start_offset
+    heading_error = normalize_angle_prefer_left(scan_start_heading - heading)
     if not scanning and abs(heading_error) > 0.08:
         return (
             clamp(
@@ -189,15 +194,20 @@ def gate_search_turn(
             ),
             scan_direction,
             False,
+            0.0,
         )
 
-    scanning = True
-    scan_offset = normalize_angle(heading - gate_heading)
-    if scan_offset >= sweep_limit:
+    if scanning:
+        scan_offset += heading_delta
+    else:
+        scanning = True
+        scan_offset = scan_start_offset
+
+    if scan_direction > 0 and scan_offset >= sweep_limit:
         scan_direction = -1
-    elif scan_offset <= -sweep_limit:
+    elif scan_direction < 0 and scan_offset <= -sweep_limit:
         scan_direction = 1
-    return scan_direction * scan_speed, scan_direction, scanning
+    return scan_direction * scan_speed, scan_direction, scanning, scan_offset
 
 
 class AsvMissionController(Node):
@@ -271,6 +281,8 @@ class AsvMissionController(Node):
         self.search_scan_direction = 1
         self.search_scanning = False
         self.search_scan_gate_index = 0
+        self.search_scan_offset = 0.0
+        self.search_scan_last_heading = None
 
         self.cmd_pub = self.create_publisher(Twist, "/cmd_vel", 10)
         self.state_pub = self.create_publisher(String, "/asv/mission_state", 10)
@@ -364,7 +376,7 @@ class AsvMissionController(Node):
             self.publish_stop()
             self.publish_monitoring(current_time)
             return
-        if self.gate_tracker.state == GateState.MISSED:
+        if self.gate_tracker.checkpoint_missed:
             self.publish_stop()
             self.publish_monitoring(current_time)
             return
@@ -406,13 +418,17 @@ class AsvMissionController(Node):
 
         if self.state == MissionState.FOLLOW_ROUTE:
             gate = self.gate_tracker.current_gate
-            if gate is None or self.gate_tracker.state == GateState.COMPLETE:
+            if gate is None:
                 self.set_state(MissionState.FINISHED, current_time)
                 self.publish_stop()
                 return
 
             gate_state = self.gate_tracker.state
-            target = gate_navigation_target(gate, gate_state)
+            target = gate_navigation_target(
+                gate,
+                gate_state,
+                pass_tracking=self.gate_tracker.pass_tracking,
+            )
             if gate_state == GateState.SEARCH:
                 if self.distance_to(target) < self.gate_staging_tolerance:
                     self.face_gate_direction(gate)
@@ -459,18 +475,29 @@ class AsvMissionController(Node):
             self.search_scan_gate_index = self.gate_tracker.gate_index
             self.search_scan_direction = 1
             self.search_scanning = False
+            self.search_scan_offset = 0.0
+            self.search_scan_last_heading = None
+        heading_delta = (
+            0.0
+            if self.search_scan_last_heading is None
+            else normalize_angle(self.heading - self.search_scan_last_heading)
+        )
         (
             angular_speed,
             self.search_scan_direction,
             self.search_scanning,
+            self.search_scan_offset,
         ) = gate_search_turn(
             gate,
             self.heading,
             self.angular_velocity,
             self.search_scan_direction,
             self.search_scanning,
+            scan_offset=self.search_scan_offset,
+            heading_delta=heading_delta,
             max_angular_speed=self.max_angular_speed,
         )
+        self.search_scan_last_heading = self.heading if self.search_scanning else None
         command = Twist()
         command.angular.z = angular_speed
         self.cmd_pub.publish(command)

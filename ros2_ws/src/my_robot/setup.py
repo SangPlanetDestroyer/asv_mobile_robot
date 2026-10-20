@@ -9,7 +9,12 @@ setup(
     name=package_name,
     version="0.1.0",
     packages=[],
-    py_modules=["asv_gate_checkpoint", "asv_mission_controller", "asv_vision"],
+    py_modules=[
+        "asv_gate_checkpoint",
+        "asv_mission_controller",
+        "asv_monitor_gui",
+        "asv_vision",
+    ],
     data_files=[
         (
             "share/ament_index/resource_index/packages",
@@ -31,6 +36,7 @@ setup(
     entry_points={
         "console_scripts": [
             "asv_mission_controller = asv_mission_controller:main",
+            "asv_monitor_gui = asv_monitor_gui:main",
             "asv_vision = asv_vision:main",
         ],
     },

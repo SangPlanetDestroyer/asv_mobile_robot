@@ -96,13 +96,10 @@ Pergerakan saat ini dikendalikan oleh state FSM gate saja; sesudah semua gate
 selesai robot berhenti, tanpa melanjutkan waypoint rute atau tugas imaging.
 
 Topic `/asv/gate_debug` dan dashboard `make python-gui` menampilkan referensi
-posisi bola, estimasi posisi dari kamera, state FSM, overlay kandidat kamera,
-serta hitungan frame TP/FP/FN/TN. Visibility ground truth adalah perkiraan
-berdasarkan FOV horizontal kamera dan jarak maksimum; validasi TP/TN tetap perlu
-dikonfirmasi visual karena estimasi jarak monocular dan odometri memiliki error.
+posisi bola, estimasi posisi dari kamera, state FSM, dan overlay kandidat kamera.
 Status misi dan checkpoint juga tersedia di `/asv/monitoring` melalui
-`gate_state`, `gate_index`, `gate_verdict`, dan `gate_event`; jumlah target
-default adalah 10 pasangan.
+`gate_state`, `gate_index`, dan `gate_event`; jumlah target default adalah 10
+pasangan.
 World lapangan kiri dan kanan masing-masing memuat 10 pasangan gate
 merah-hijau. Controller default mengikuti rute lapangan kiri.
 Navigasi controller menggunakan pose dan laju sudut dari `/odom`; IMU tersedia

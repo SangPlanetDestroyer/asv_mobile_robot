@@ -538,7 +538,6 @@ class AsvMissionController(Node):
             f"heading={self.heading:.3f};route_index={self.route_index};"
             f"gate_state={self.gate_tracker.state.value};"
             f"gate_index={self.gate_tracker.gate_index};"
-            f"gate_verdict={self.gate_tracker.last_verdict};"
             f"gate_event={self.gate_tracker.last_event};"
             f"cross_track={self.cross_track_error:.3f};"
             f"heading_error={self.heading_error:.3f};"

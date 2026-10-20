@@ -103,7 +103,7 @@ class GateCheckpointTrackerTests(unittest.TestCase):
         self.assertEqual(self.tracker.state, GateState.MISSED)
         self.assertEqual(self.tracker.gate_index, 0)
 
-    def test_lost_pair_before_approach_does_not_count_checkpoint(self):
+    def test_lost_pair_during_alignment_keeps_gate_target(self):
         for _ in range(2):
             self.tracker.update(
                 gate_detections(self.position, self.heading), self.position, self.heading
@@ -111,8 +111,36 @@ class GateCheckpointTrackerTests(unittest.TestCase):
         self.tracker.update({}, self.position, self.heading)
 
         self.assertEqual(self.tracker.gate_index, 0)
-        self.assertEqual(self.tracker.state, GateState.SEARCH)
+        self.assertEqual(self.tracker.state, GateState.ALIGN)
         self.assertEqual(self.tracker.last_verdict, "FN")
+        self.assertEqual(
+            self.tracker.last_event,
+            "expected_pair_lost_continue_alignment",
+        )
+
+    def test_lost_pair_during_approach_continues_from_world_pose(self):
+        for _ in range(3):
+            self.tracker.update(
+                gate_detections(self.position, self.heading), self.position, self.heading
+            )
+        self.assertEqual(self.tracker.state, GateState.APPROACH)
+
+        center_x, center_y = self.tracker.gate_center(TEST_GATE)
+        self.position = (center_x, center_y - 3.0)
+        self.tracker.update({}, self.position, self.heading)
+        self.assertEqual(self.tracker.state, GateState.APPROACH)
+        self.assertEqual(
+            self.tracker.last_event,
+            "approaching_expected_gate_without_pair",
+        )
+
+        self.position = (center_x, center_y - 1.5)
+        self.tracker.update({}, self.position, self.heading)
+        self.assertEqual(self.tracker.state, GateState.VERIFY_PASS)
+        self.assertEqual(
+            self.tracker.last_event,
+            "close_approach_confirmed_without_pair",
+        )
 
 
 if __name__ == "__main__":

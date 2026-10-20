@@ -78,12 +78,26 @@ Topic kamera yang tersedia adalah `/camera/image_raw` dan
 Eksperimen reinforcement learning dipisahkan di `reinforcement-learning/`.
 
 Controller misi mengikuti waypoint dan secara terpisah melacak checkpoint gate
-merah-hijau. Gate baru dihitung setelah pasangan valid terlacak, robot berada
-dekat, lalu kamera mengonfirmasi pasangan menjauh atau hilang selama beberapa
-frame. Status dapat dipantau pada `/asv/monitoring` melalui `gate_state`,
-`gate_index`, dan `gate_event`; jumlah target default adalah 10 pasangan.
+merah-hijau. FSM checkpoint memakai urutan referensi gate G01-G10 dari posisi
+bola di world: tiga gate pertama dilalui ke arah +Y, empat gate baris atas ke
+arah -X, dan tiga gate luar ke arah -Y. Posisi odometri lokal diikat ke pose
+spawn Gazebo untuk memperkirakan posisi world robot. Checkpoint hanya dihitung
+setelah pasangan gate yang diharapkan terdeteksi, didekati, lalu garis gate
+terlintasi di dalam koridor yang ditentukan. Jika garis terlintasi di luar
+koridor, FSM masuk `MISSED` dan controller berhenti.
+
+Topic `/asv/gate_debug` dan dashboard `make python-gui` menampilkan referensi
+posisi bola, estimasi posisi dari kamera, state FSM, overlay kandidat kamera,
+serta hitungan frame TP/FP/FN/TN. Visibility ground truth adalah perkiraan
+berdasarkan FOV horizontal kamera dan jarak maksimum; validasi TP/TN tetap perlu
+dikonfirmasi visual karena estimasi jarak monocular dan odometri memiliki error.
+Status misi dan checkpoint juga tersedia di `/asv/monitoring` melalui
+`gate_state`, `gate_index`, `gate_verdict`, dan `gate_event`; jumlah target
+default adalah 10 pasangan.
 World lapangan kiri dan kanan masing-masing memuat 10 pasangan gate
 merah-hijau. Controller default mengikuti rute lapangan kiri.
+Navigasi controller menggunakan pose dan laju sudut dari `/odom`; IMU tersedia
+sebagai sensor simulasi tambahan tetapi tidak menjadi prasyarat misi.
 
 ## Perintah Make
 

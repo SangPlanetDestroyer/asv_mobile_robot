@@ -116,6 +116,8 @@ class GateCheckpointTracker:
         self.last_observed_pair = None
         self.pair_order_correction = False
         self.partial_pair_blocked = False
+        self.red_detected = False
+        self.green_detected = False
 
     @property
     def current_gate(self):
@@ -141,6 +143,14 @@ class GateCheckpointTracker:
             return None
 
         gate = self.current_gate
+        red_detections = self._valid_detections(
+            colors.get("red", []) if isinstance(colors, dict) else []
+        )
+        green_detections = self._valid_detections(
+            colors.get("green", []) if isinstance(colors, dict) else []
+        )
+        self.red_detected = bool(red_detections)
+        self.green_detected = bool(green_detections)
         candidates = self._candidate_pairs(colors, position, heading)
         observed_pair = self._match_expected_gate(candidates, gate)
         self.last_observed_pair = observed_pair
@@ -356,6 +366,8 @@ class GateCheckpointTracker:
             "observed_pair": self.last_observed_pair,
             "pair_order_correction": self.pair_order_correction,
             "partial_pair_blocked": self.partial_pair_blocked,
+            "red_detected": self.red_detected,
+            "green_detected": self.green_detected,
         }
 
     @staticmethod

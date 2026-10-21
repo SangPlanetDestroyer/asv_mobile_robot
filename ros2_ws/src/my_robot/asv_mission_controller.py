@@ -172,6 +172,14 @@ def pair_order_correction_turn(scan_direction, scan_speed=0.25):
     return -scan_speed if scan_direction > 0 else scan_speed
 
 
+def single_color_search_turn(red_detected, green_detected, scan_speed=0.25):
+    if green_detected and not red_detected:
+        return scan_speed
+    if red_detected and not green_detected:
+        return -scan_speed
+    return None
+
+
 def gate_search_turn(
     gate,
     heading,
@@ -444,13 +452,13 @@ class AsvMissionController(Node):
             )
             if gate_state == GateState.SEARCH:
                 if self.gate_tracker.partial_pair_blocked:
-                    self.face_gate_direction(gate)
+                    self.search_for_visible_gate_color(gate)
                 elif self.distance_to(target) < self.gate_staging_tolerance:
                     self.face_gate_direction(gate)
                 else:
                     self.follow_target(target)
             elif self.gate_tracker.partial_pair_blocked:
-                self.publish_stop()
+                self.search_for_visible_gate_color(gate)
             elif target is not None:
                 self.follow_target(target)
             else:
@@ -484,6 +492,22 @@ class AsvMissionController(Node):
 
         command = Twist()
         command.linear.x = linear_speed
+        command.angular.z = angular_speed
+        self.cmd_pub.publish(command)
+
+    def search_for_visible_gate_color(self, gate):
+        angular_speed = single_color_search_turn(
+            self.gate_tracker.red_detected,
+            self.gate_tracker.green_detected,
+        )
+        if angular_speed is None:
+            if self.gate_tracker.state == GateState.SEARCH:
+                self.face_gate_direction(gate)
+            else:
+                self.publish_stop()
+            return
+
+        command = Twist()
         command.angular.z = angular_speed
         self.cmd_pub.publish(command)
 

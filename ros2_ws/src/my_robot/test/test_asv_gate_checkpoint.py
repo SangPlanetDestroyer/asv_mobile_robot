@@ -164,7 +164,6 @@ class GateCheckpointTrackerTests(unittest.TestCase):
         self.assertEqual(self.tracker.state, GateState.SEARCH)
         self.assertIsNone(self.tracker.last_observed_pair)
         self.assertTrue(self.tracker.partial_pair_blocked)
-        self.assertTrue(self.tracker.partial_pair_blocked)
 
     def test_missing_ball_rejects_pair_until_both_colors_are_visible(self):
         colors = gate_detections(self.position, self.heading)
@@ -174,6 +173,9 @@ class GateCheckpointTrackerTests(unittest.TestCase):
 
         self.assertEqual(self.tracker.state, GateState.SEARCH)
         self.assertIsNone(self.tracker.last_observed_pair)
+        self.assertTrue(self.tracker.partial_pair_blocked)
+        self.assertFalse(self.tracker.red_detected)
+        self.assertTrue(self.tracker.green_detected)
 
     def test_lost_color_in_drive_stops_pair_tracking(self):
         self.tracker.update(

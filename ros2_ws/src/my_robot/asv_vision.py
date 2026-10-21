@@ -12,6 +12,23 @@ from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
 
+COLOR_HSV_RANGES = {
+    "red": [((0, 55, 40), (15, 255, 255)), ((165, 55, 40), (179, 255, 255))],
+    "green": [((35, 70, 50), (90, 255, 255))],
+    "blue": [((90, 70, 50), (135, 255, 255))],
+}
+MIN_VISIBLE_CIRCLE_FRACTION = 0.28
+
+
+def build_color_mask(hsv, color):
+    mask = np.zeros(hsv.shape[:2], dtype=np.uint8)
+    for lower, upper in COLOR_HSV_RANGES[color]:
+        mask = cv2.bitwise_or(mask, cv2.inRange(hsv, lower, upper))
+    kernel = np.ones((5, 5), np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+    return cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+
+
 def detect_ball_circles(
     mask,
     width,
@@ -69,7 +86,7 @@ def detect_ball_circles(
             )
             if (
                 candidate is not None
-                and candidate["visible_fraction"] >= 0.38
+                and candidate["visible_fraction"] >= MIN_VISIBLE_CIRCLE_FRACTION
                 and candidate["estimated_range_m"] <= max_range_m
             ):
                 candidates.append(candidate)
@@ -254,20 +271,8 @@ class AsvVision(Node):
         return image
 
     def detect_color(self, hsv, color, width, height, ball_diameter_m):
-        ranges = {
-            "red": [((0, 90, 70), (10, 255, 255)), ((170, 90, 70), (180, 255, 255))],
-            "green": [((35, 70, 50), (90, 255, 255))],
-            "blue": [((90, 70, 50), (135, 255, 255))],
-        }
-        mask = np.zeros(hsv.shape[:2], dtype=np.uint8)
-        for lower, upper in ranges[color]:
-            mask = cv2.bitwise_or(mask, cv2.inRange(hsv, lower, upper))
-        kernel = np.ones((5, 5), np.uint8)
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
-
         return detect_ball_circles(
-            mask,
+            build_color_mask(hsv, color),
             width,
             height,
             ball_diameter_m,

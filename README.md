@@ -102,8 +102,13 @@ tidak dipakai jika pasangan terdekat tidak cocok. Satu warna saja tidak pernah
 dianggap sebagai pasangan gate.
 Estimasi jarak merah dan hijau dalam pasangan valid harus berbeda maksimal
 1,0 m.
-Pergerakan saat ini dikendalikan oleh state FSM gate saja; sesudah semua gate
-selesai robot berhenti, tanpa melanjutkan waypoint rute atau tugas imaging.
+Saat pasangan valid terlihat di `DRIVE`, bearing tengah pasangan memberi
+koreksi proporsional pada kemudi sambil mempertahankan perintah kecepatan maju
+dari target rute. Jika pasangan utama yang sudah terkunci sementara tidak
+terbaca lagi, robot bergerak lurus hingga 2 detik. Saat pasangan valid muncul
+kembali, kontrol rute dan koreksi visual dilanjutkan; jika belum, robot berhenti.
+FSM gate tetap menentukan mode gerak; sesudah semua gate selesai robot berhenti,
+tanpa melanjutkan waypoint rute atau tugas imaging.
 
 Topic `/asv/gate_debug` dan dashboard `make python-gui` menampilkan referensi
 posisi bola, estimasi posisi dari kamera, state FSM, dan overlay kandidat kamera.

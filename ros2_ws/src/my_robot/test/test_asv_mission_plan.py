@@ -1,11 +1,14 @@
 import math
 import unittest
 
+from asv_gate_checkpoint import DOCK_GATE, LEFT_LANE_GATES
 from asv_mission_plan import (
     DOCK,
+    DOCK_APPROACH_DISTANCE,
     IMAGING_TARGETS,
     bearing_to,
     dock_stop_x,
+    heading_hold_command,
     mission_points,
     box_centering_command,
     StallDetector,
@@ -15,6 +18,7 @@ from asv_mission_plan import (
     face_command,
     pick_box,
 )
+from asv_pair_follower import gate_center, gate_pre_approach
 
 
 class MissionPlanTests(unittest.TestCase):
@@ -25,7 +29,7 @@ class MissionPlanTests(unittest.TestCase):
         # blue box 1.55 x 0.80 at (-24.85,-8.78), green box 1.35 x 0.75 at (-22.05,-12.08)
         boxes = (((-24.85, -8.78), 0.775, 0.4), ((-22.05, -12.08), 0.675, 0.375))
         points = [wp for target in IMAGING_TARGETS for wp in target["waypoints"]]
-        points += list(DOCK["waypoints"])
+        points.append(DOCK["entry"])
         for point in points:
             for (cx, cy), half_x, half_y in boxes:
                 outside_x = abs(point[0] - cx) - half_x
@@ -38,9 +42,23 @@ class MissionPlanTests(unittest.TestCase):
             distance = math.dist(viewpoint, target["box"])
             self.assertTrue(1.5 <= distance <= 3.0, distance)
 
-    def test_dock_entry_lines_up_with_the_middle_ball(self):
-        self.assertAlmostEqual(DOCK["waypoints"][0][1], DOCK["balls"][1][1])
+    def test_dock_entry_is_on_the_dock_line_in_front_of_the_balls(self):
+        entry = DOCK["entry"]
+        self.assertAlmostEqual(entry[1], DOCK["line_y"])
+        self.assertAlmostEqual(DOCK["center"][0] - entry[0], DOCK_APPROACH_DISTANCE)
+        self.assertLess(abs(entry[1] - DOCK["balls"][1][1]), 0.1)  # in line with the middle ball
         self.assertEqual(DOCK["heading"], 0.0)
+
+    def test_g13_is_a_gate_in_the_same_form_as_g01_to_g10(self):
+        reference = LEFT_LANE_GATES[0]
+        self.assertEqual(set(DOCK_GATE), set(reference))
+        self.assertEqual(DOCK_GATE["id"], "G13")
+        # red is the left ball and green the right one for a robot travelling along `direction`
+        direction = DOCK_GATE["direction"]
+        left_of = lambda ball: direction[0] * (ball[1] - DOCK_GATE["green"][1]) - direction[1] * (ball[0] - DOCK_GATE["green"][0])
+        self.assertGreater(left_of(DOCK_GATE["red"]), 0.0)
+        self.assertAlmostEqual(gate_center(DOCK_GATE)[1], (-11.95 - 13.70) / 2.0)
+        self.assertEqual(DOCK["entry"], gate_pre_approach(DOCK_GATE, DOCK_APPROACH_DISTANCE))
 
     def test_bearing_and_face_command(self):
         self.assertAlmostEqual(bearing_to((0.0, 0.0), (0.0, -3.0)), -math.pi / 2)
@@ -119,10 +137,10 @@ class MissionPlanTests(unittest.TestCase):
         self.assertEqual(linear, 0.30)
         self.assertLess(angular, 0.0)
 
-    def test_mission_points_are_g11_to_g13_in_visiting_order(self):
+    def test_photo_stops_are_g11_and_g12_in_visiting_order(self):
         points = mission_points()
-        self.assertEqual([p["id"] for p in points], ["G11", "G12", "G13"])
-        self.assertEqual([p["label"] for p in points], ["underwater_blue", "surface_green", "dock"])
+        self.assertEqual([p["id"] for p in points], ["G11", "G12"])
+        self.assertEqual([p["label"] for p in points], ["underwater_blue", "surface_green"])
 
     def test_g11_and_g12_stop_in_front_of_their_box_facing_it(self):
         points = mission_points()
@@ -134,10 +152,15 @@ class MissionPlanTests(unittest.TestCase):
         self.assertAlmostEqual(points[0]["heading"], math.pi / 2, places=2)
         self.assertAlmostEqual(points[1]["heading"], -math.pi / 2, places=2)
 
-    def test_g13_is_the_stop_position_on_the_dock_line(self):
-        final = mission_points()[2]
-        self.assertEqual(final["position"], (dock_stop_x(), DOCK["line_y"]))
-        self.assertEqual(final["heading"], DOCK["heading"])
+    def test_heading_hold_turns_back_toward_the_reference(self):
+        self.assertEqual(heading_hold_command(0.0, 0.0), 0.0)
+        self.assertLess(heading_hold_command(0.0, 0.2), 0.0)  # drifted left: turn right
+        self.assertGreater(heading_hold_command(0.0, -0.2), 0.0)
+        self.assertLessEqual(abs(heading_hold_command(0.0, 3.0)), 0.5)
+        # across the +-pi seam the short way round is used
+        # reference 3.10 rad, heading -3.10 rad (= 3.18): the short way round is a small right turn
+        self.assertLess(heading_hold_command(3.1, -3.1), 0.0)
+        self.assertLess(abs(heading_hold_command(3.1, -3.1)), 0.2)
 
 
 if __name__ == "__main__":

@@ -68,6 +68,17 @@ LEFT_LANE_GATES = (
 )
 
 
+# G13, the dock, in the same form as G01-G10: the outer two of the three blue balls take the
+# "red" (left) and "green" (right) slot for a robot travelling east, direction is the travel
+# direction. The center is the line the robot drives along; it stops short of the plane.
+DOCK_GATE = {
+    "id": "G13",
+    "red": (-5.34, -11.95),
+    "green": (-5.34, -13.70),
+    "direction": (1.0, 0.0),
+}
+
+
 class GateState(Enum):
     SEARCH = "SEARCH"
     DRIVE = "DRIVE"

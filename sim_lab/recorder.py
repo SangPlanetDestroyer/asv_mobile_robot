@@ -150,6 +150,8 @@ class Recorder(Node):
         self.stop_on_finish = stop_on_finish
         self.gates = field.load_gates()
         self.mission_points = {p['id']: p for p in field.mission_points()}
+        self.dock_gate = field.dock_gate()
+        self.overlay_gates = self.gates + [self.dock_gate]
         self.balls = field.load_balls()
 
         self.pose = None
@@ -255,7 +257,7 @@ class Recorder(Node):
                 [round(d["bearing_rad"], 4), d["estimated_range_m"], d.get("diameter_px")]
                 for d in colors.get(color, [])
             ]
-            for color in ("red", "green")
+            for color in ("red", "green", "blue")
         }
         self.det_file.write(json.dumps({"t": round(now, 3), **compact}) + "\n")
 
@@ -306,7 +308,7 @@ class Recorder(Node):
     # ---- overlay -------------------------------------------------------
     def draw_overlay(self, image):
         frame = image.copy()
-        for gate in self.gates:
+        for gate in self.overlay_gates:
             cu, cv_ = field.top_camera_pixel(*gate["center"])
             cv2.putText(frame, gate["id"], (int(cu) - 14, int(cv_) - 26),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.45, (80, 80, 80), 1)
@@ -366,7 +368,7 @@ class Recorder(Node):
             "v": round(self.cmd[0], 2),
             "w": round(self.cmd[1], 2),
             "pose": "-" if pose is None else f"({pose[0]:.2f}, {pose[1]:.2f}) yaw {pose[2]:.2f}",
-            "gates_text": f"{len(self.passes)}/{len(self.gates) + len(self.mission_points)}",
+            "gates_text": f"{len(self.passes)}/{len(self.gates) + len(self.mission_points) + 1}",
             "gate_lines": lines,
         }
 
@@ -408,14 +410,11 @@ class Recorder(Node):
         if self.rows % 100 == 0:
             self.csv_file.flush()
             self.det_file.flush()
-        final = self.mission_points.get("G13")
-        if (
-            final is not None
-            and "G13" not in self.passes
-            and self.status.get("state") == "FINISHED"
-            and math.dist((x, y), final["position"]) <= 0.45
-        ):
-            self.passes["G13"] = (round(elapsed, 1), round(math.dist((x, y), final["position"]), 2))
+        if "G13" not in self.passes and self.status.get("state") == "FINISHED":
+            gate = self.dock_gate
+            before_plane = gate["center"][0] - x  # the dock gate faces east
+            if 0.35 <= before_plane <= 1.0:
+                self.passes["G13"] = (round(elapsed, 1), round(field.gate_offset((x, y), gate), 2))
         if self.stop_on_finish and self.status.get("state") in ("FINISHED", "FAIL_SAFE"):
             self.finished_reason = self.status["state"]
             self.done = True

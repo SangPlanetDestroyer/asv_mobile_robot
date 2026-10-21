@@ -22,7 +22,7 @@ MAX_STALL_SECONDS = 5.0       # standing still while not deliberately searching
 MAX_TRACK_FLIPS_PER_MIN = 20  # angular command sign changes while tracking
 MIN_STEP = 1e-4
 POINT_RADIUS = 0.6            # m, G11/G12: how close to the stop-and-turn point the photo is taken
-FINAL_RADIUS = 0.45           # m, G13: how close to the final position the run ends
+DOCK_STOP_BEFORE_PLANE = (0.35, 1.0)  # m, G13: base_link distance before the gate plane at the end
 PHOTO_MAX_BEARING = 0.35      # rad, box center vs the camera axis at the moment of the photo
 PHOTO_DISTANCE = (1.0, 3.5)   # m, camera to box center
 CAMERA_OFFSET = 0.075         # camera is ahead of the base_link origin
@@ -195,12 +195,21 @@ def mission_checks(run, rows):
     blue_balls = field.load_blue_balls()
     closest_blue = min(math.dist((r["x"], r["y"]), ball) for r in rows for ball in blue_balls)
     checks[f"stopped_short_of_blue_balls_(>={DOCK_CLEARANCE}m)"] = closest_blue >= DOCK_CLEARANCE
-    final = points["G13"]["position"]
+    dock = field.dock_gate()
     end = rows[-1]
-    final_distance = math.dist((end["x"], end["y"]), final)
-    checks[f"reached_G13_final_(<={FINAL_RADIUS}m)"] = final_distance <= FINAL_RADIUS
+    direction = (1.0, 0.0)  # the dock gate faces east
+    before_plane = -((end["x"] - dock["center"][0]) * direction[0] + (end["y"] - dock["center"][1]) * direction[1])
+    offset = field.gate_offset((end["x"], end["y"]), dock)
+    stopped_short = DOCK_STOP_BEFORE_PLANE[0] <= before_plane <= DOCK_STOP_BEFORE_PLANE[1]
+    checks[
+        f"G13_stopped_{DOCK_STOP_BEFORE_PLANE[0]}-{DOCK_STOP_BEFORE_PLANE[1]}m_before_the_plane"
+    ] = stopped_short
+    checks[f"G13_center_offset_<=_{MAX_CENTER_OFFSET}m"] = abs(offset) <= MAX_CENTER_OFFSET
     checks["mission_finished"] = end["state"] == "FINISHED"
-    details["G13"] = {"t": end["t"], "from_point_m": round(final_distance, 2)}
+    details["G13"] = {
+        "t": end["t"], "before_plane_m": round(before_plane, 2), "offset": round(offset, 3),
+        "passed": stopped_short and abs(offset) <= MAX_CENTER_OFFSET and end["state"] == "FINISHED",
+    }
     details["closest_box_m"] = round(closest_box, 3)
     details["closest_blue_ball_m"] = round(closest_blue, 3)
     return checks, details
@@ -245,6 +254,10 @@ def analyze(run_dir, gate_spec=None, mission=False):
     if mission:
         extra_checks, mission_details = mission_checks(run, rows)
         checks.update(extra_checks)
+        dock = mission_details["G13"]
+        passes.append(
+            {"id": "G13", "passed": dock["passed"], "t": dock["t"], "offset": dock["offset"]}
+        )
     summary = {
         "run": run.name,
         "required_gates": gate_spec or "all",
@@ -290,10 +303,10 @@ def render_report(s):
             lines.append(f"| {p['id']} | no | | |")
     if s.get("mission"):
         lines += [
-            "", "## G11-G13 (boxes and dock)", "",
+            "", "## G11 and G12 (stop, turn to the box, photo)", "",
             "| Point | Reached | t (s) | Distance from the point (m) |", "|---|---|---|---|",
         ]
-        for point_id in ("G11", "G12", "G13"):
+        for point_id in ("G11", "G12"):
             d = s["mission"].get(point_id)
             if d is None:
                 lines.append(f"| {point_id} | no | | |")

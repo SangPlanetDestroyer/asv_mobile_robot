@@ -67,3 +67,36 @@ def top_camera_pixel(x, y, z=0.2, camera=TOP_CAMERA):
     u = camera["width"] / 2.0 + focal * (x - camera["x"]) / depth
     v = camera["height"] / 2.0 - focal * (y - camera["y"]) / depth
     return u, v
+
+
+_BOX = re.compile(
+    r'<visual name="(box_[a-z_]+)">\s*<pose>([-\d.]+) ([-\d.]+) ([-\d.]+)[^<]*</pose>\s*'
+    r"<geometry><box><size>([-\d.]+) ([-\d.]+) ([-\d.]+)</size>"
+)
+
+
+def load_boxes(world_file=WORLD_FILE):
+    """Box footprints by name: {name: (center_x, center_y, size_x, size_y)}."""
+    boxes = {}
+    for name, x, y, _z, sx, sy, _sz in _BOX.findall(Path(world_file).read_text()):
+        boxes[name] = (float(x), float(y), float(sx), float(sy))
+    return boxes
+
+
+_BLUE_BALL = re.compile(r'<visual name="ball_blue_[a-z]+_box_\d+"><pose>([-\d.]+) ([-\d.]+)')
+
+
+def load_blue_balls(world_file=WORLD_FILE, side="left"):
+    balls = []
+    for x, y in _BLUE_BALL.findall(Path(world_file).read_text()):
+        if (float(x) < 0.0) == (side == "left"):
+            balls.append((float(x), float(y)))
+    return balls
+
+
+def distance_to_rectangle(point, rectangle):
+    """Distance from a point to an axis-aligned box footprint (0 when inside)."""
+    cx, cy, sx, sy = rectangle
+    dx = max(abs(point[0] - cx) - sx / 2.0, 0.0)
+    dy = max(abs(point[1] - cy) - sy / 2.0, 0.0)
+    return math.hypot(dx, dy)

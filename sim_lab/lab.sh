@@ -52,6 +52,9 @@ run)
     if [[ $use_gpu == auto ]]; then docker info 2>/dev/null | grep -q nvidia && use_gpu=yes || use_gpu=no; fi
     [[ $use_gpu == yes ]] && gpu=(--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all)
     domain=$(( (RANDOM % 100) + 1 ))
+    mission=''
+    # a full-course run with route guidance also has to photograph the boxes and dock
+    [[ $params == *route_guidance=true* && -z $gates && $scenario == course ]] && mission=1
     publish=()
     if [[ -n $stream ]]; then
         publish=(-p "${STREAM_BIND:-0.0.0.0}:$stream:$stream")
@@ -60,7 +63,7 @@ run)
     docker run --rm --name "asv_lab_$name" --cpus "${LAB_CPUS:-3}" --user "$(id -u):$(id -g)" "${gpu[@]}" "${publish[@]}" \
         -e HOME=/tmp/h -e GZ_IP=127.0.0.1 -e GZ_PARTITION="asv_lab_$name" -e ROS_DOMAIN_ID=$domain \
         -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
-        -e STREAM_PORT="$stream" -e VISION_PARAMS="$vparams" -e PARAMS="$params" -e GATES="$gates" -e URDF_SED="$urdf_sed" -e SCENARIO="$scenario" -e RUN_NAME="$name" -e DURATION="$duration" -e SPAWN_X="$sx" -e SPAWN_Y="$sy" -e SPAWN_YAW="$syaw" \
+        -e MISSION="$mission" -e STREAM_PORT="$stream" -e VISION_PARAMS="$vparams" -e PARAMS="$params" -e GATES="$gates" -e URDF_SED="$urdf_sed" -e SCENARIO="$scenario" -e RUN_NAME="$name" -e DURATION="$duration" -e SPAWN_X="$sx" -e SPAWN_Y="$sy" -e SPAWN_YAW="$syaw" \
         -v "$PWD:/ws" --entrypoint bash "$IMAGE" -c "$(cat sim_lab/in_container.sh)"
     ;;
 analyze)

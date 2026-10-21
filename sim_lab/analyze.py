@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Offline analysis of a recorded run: did the robot pass between every red/green pair?
 
-Usage: analyze.py [--gates G04-G07] RUN_DIR [RUN_DIR ...]
+Usage: analyze.py [--gates G04-G07] [--mission] RUN_DIR [RUN_DIR ...]
 --gates limits the required gates to a range (for runs that start in the middle of the course).
+--mission also requires the photos of the blue and green boxes and docking at the blue balls.
 Writes summary.json and report.md in each run directory; exits non-zero if any check fails.
 """
 
@@ -20,6 +21,15 @@ CONTACT_DISTANCE = field.BALL_RADIUS + field.ROBOT_RADIUS
 MAX_STALL_SECONDS = 5.0       # standing still while not deliberately searching
 MAX_TRACK_FLIPS_PER_MIN = 20  # angular command sign changes while tracking
 MIN_STEP = 1e-4
+PHOTO_MAX_BEARING = 0.35      # rad, box center vs the camera axis at the moment of the photo
+PHOTO_DISTANCE = (1.0, 3.5)   # m, camera to box center
+CAMERA_OFFSET = 0.075         # camera is ahead of the base_link origin
+DOCK_TOUCH_DISTANCE = field.ROBOT_RADIUS + 0.30 + 0.06  # robot center to a blue ball center
+BOX_CLEARANCE = field.ROBOT_RADIUS
+MISSION_PHOTOS = (
+    ("underwater_blue", "box_blue_left_outer"),
+    ("surface_green", "box_green_left_inner"),
+)
 
 
 def load_rows(path):
@@ -131,7 +141,60 @@ def select_gates(gates, spec):
     return gates[ids.index(first): ids.index(last or first) + 1]
 
 
-def analyze(run_dir, gate_spec=None):
+def load_events(run):
+    path = run / "events.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def mission_checks(run, rows):
+    """Photos of the boxes (taken facing them) and docking at the blue balls."""
+    events = load_events(run)
+    boxes = field.load_boxes()
+    checks = {}
+    details = {}
+    for label, box_name in MISSION_PHOTOS:
+        event = next((e for e in events if e.get("label") == label), None)
+        ok = False
+        if event and event.get("gt") and event.get("path"):
+            x, y, yaw = event["gt"]
+            camera = (x + CAMERA_OFFSET * math.cos(yaw), y + CAMERA_OFFSET * math.sin(yaw))
+            center = boxes[box_name][:2]
+            distance = math.dist(camera, center)
+            bearing = math.atan2(
+                math.sin(math.atan2(center[1] - camera[1], center[0] - camera[0]) - yaw),
+                math.cos(math.atan2(center[1] - camera[1], center[0] - camera[0]) - yaw),
+            )
+            ok = (
+                bool(event.get("box_visible"))
+                and abs(bearing) <= PHOTO_MAX_BEARING
+                and PHOTO_DISTANCE[0] <= distance <= PHOTO_DISTANCE[1]
+            )
+            details[label] = {
+                "t": event["t"], "distance_m": round(distance, 2), "bearing_rad": round(bearing, 3),
+                "box_visible": bool(event.get("box_visible")), "path": event["path"],
+            }
+        else:
+            details[label] = None
+        checks[f"photo_{label}"] = ok
+
+    footprints = [boxes["box_blue_left_outer"], boxes["box_green_left_inner"]]
+    closest_box = min(
+        field.distance_to_rectangle((r["x"], r["y"]), rect) for r in rows for rect in footprints
+    )
+    checks[f"no_box_collision_(>={BOX_CLEARANCE}m)"] = closest_box >= BOX_CLEARANCE
+
+    blue_balls = field.load_blue_balls()
+    closest_blue = min(math.dist((r["x"], r["y"]), ball) for r in rows for ball in blue_balls)
+    checks[f"touched_blue_balls_(<={DOCK_TOUCH_DISTANCE:.2f}m)"] = closest_blue <= DOCK_TOUCH_DISTANCE
+    checks["mission_finished"] = rows[-1]["state"] == "FINISHED"
+    details["closest_box_m"] = round(closest_box, 3)
+    details["closest_blue_ball_m"] = round(closest_blue, 3)
+    return checks, details
+
+
+def analyze(run_dir, gate_spec=None, mission=False):
     run = Path(run_dir)
     rows = load_rows(run / "trajectory.csv")
     meta = json.loads((run / "meta.json").read_text()) if (run / "meta.json").exists() else {}
@@ -166,6 +229,10 @@ def analyze(run_dir, gate_spec=None):
         f"track_flips_<=_{MAX_TRACK_FLIPS_PER_MIN}/min": flips_per_min <= MAX_TRACK_FLIPS_PER_MIN,
         "no_fail_safe_before_gates_done": not fail_safe_before_done,
     }
+    mission_details = None
+    if mission:
+        extra_checks, mission_details = mission_checks(run, rows)
+        checks.update(extra_checks)
     summary = {
         "run": run.name,
         "required_gates": gate_spec or "all",
@@ -183,6 +250,7 @@ def analyze(run_dir, gate_spec=None):
         "path_length_m": round(path_length, 1),
         "final_state": final_state,
         "meta": meta,
+        "mission": mission_details,
         "checks": checks,
         "pass": all(checks.values()),
     }
@@ -208,6 +276,19 @@ def render_report(s):
             lines.append(f"| {p['id']} | yes | {p['t']:.1f} | {p['offset']:+.2f} |")
         else:
             lines.append(f"| {p['id']} | no | | |")
+    if s.get("mission"):
+        lines += ["", "## Boxes and docking", ""]
+        for label, _ in MISSION_PHOTOS:
+            d = s["mission"].get(label)
+            lines.append(
+                f"- {label}: " + ("no photo" if d is None else
+                f"t={d['t']} s, {d['distance_m']} m from the box, bearing {d['bearing_rad']} rad, "
+                f"box visible {d['box_visible']}, `{d['path']}`")
+            )
+        lines.append(
+            f"- closest approach to the boxes {s['mission']['closest_box_m']} m, "
+            f"closest blue ball {s['mission']['closest_blue_ball_m']} m"
+        )
     lines += [
         "", "## Motion", "",
         f"- Path length {s['path_length_m']} m, closest approach to any ball {s['closest_ball_m']} m "
@@ -224,11 +305,15 @@ def render_report(s):
 def main(argv):
     args = argv[1:]
     gate_spec = None
-    if args and args[0] == "--gates":
-        gate_spec, args = args[1], args[2:]
+    mission = False
+    while args and args[0] in ("--gates", "--mission"):
+        if args[0] == "--gates":
+            gate_spec, args = args[1], args[2:]
+        else:
+            mission, args = True, args[1:]
     if not args:
         raise SystemExit(__doc__)
-    summaries = [analyze(path, gate_spec) for path in args]
+    summaries = [analyze(path, gate_spec, mission) for path in args]
     for s in summaries:
         print(f"{s['run']}: {'PASS' if s['pass'] else 'FAIL'}  gates {s['gates_passed']}  "
               f"max_offset {s['max_center_offset_m']}  contacts {s['ball_contacts']}  "

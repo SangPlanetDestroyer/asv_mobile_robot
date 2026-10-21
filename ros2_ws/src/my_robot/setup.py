@@ -12,6 +12,7 @@ setup(
     py_modules=[
         "asv_gate_checkpoint",
         "asv_mission_controller",
+        "asv_mission_plan",
         "asv_monitor_gui",
         "asv_motion_test",
         "asv_pair_follower",

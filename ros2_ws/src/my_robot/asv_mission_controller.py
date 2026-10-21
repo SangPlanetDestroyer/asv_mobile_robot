@@ -14,6 +14,17 @@ from sensor_msgs.msg import Image, Imu
 from std_msgs.msg import String
 
 from asv_gate_checkpoint import LEFT_LANE_GATES, GateCheckpointTracker, GateState
+from asv_mission_plan import (
+    DOCK,
+    IMAGING_TARGETS,
+    bearing_to,
+    box_centering_command,
+    docking_aim,
+    docking_coast_distance,
+    docking_command,
+    face_command,
+    pick_box,
+)
 from asv_pair_follower import PairFollower, guidance_to_gate
 from asv_dead_reckoning import ImuDeadReckoner
 
@@ -247,6 +258,10 @@ class AsvMissionController(Node):
         self.declare_parameter("pair_pass_range", 2.4)
         self.declare_parameter("route_guidance", False)
         self.declare_parameter("use_imu_heading", False)
+        self.declare_parameter("imaging_mission", True)
+        self.declare_parameter("photo_settle_time", 0.8)
+        self.declare_parameter("photo_timeout", 4.0)
+        self.declare_parameter("imaging_center_timeout", 8.0)
         self.declare_parameter("route_approach_distance", 4.0)
         self.declare_parameter("route_pass_margin", 0.3)
         self.declare_parameter("route_pass_lateral", 2.5)
@@ -324,6 +339,28 @@ class AsvMissionController(Node):
         self.route_pass_lateral = self.get_parameter("route_pass_lateral").value
         self.route_next = 0
         self.route_stage = "approach"
+        # Photographing the boxes and docking after the last gate (needs route guidance).
+        self.imaging_mission = self.route_guidance and bool(
+            self.get_parameter("imaging_mission").value
+        )
+        self.photo_settle_time = self.get_parameter("photo_settle_time").value
+        self.photo_timeout = self.get_parameter("photo_timeout").value
+        self.imaging_center_timeout = self.get_parameter("imaging_center_timeout").value
+        self.vision_boxes = {}
+        self.mission_active = False
+        self.imaging_index = 0
+        self.imaging_step = "travel"
+        self.imaging_wp = 0
+        self.imaging_step_start = 0.0
+        self.centered_since = None
+        self.photo_requested = False
+        self.photo_request_time = 0.0
+        self.photo_result = None
+        self.photos = []
+        self.dock_step = "travel"
+        self.dock_last_range = None
+        self.dock_last_position = None
+        self.dock_start_position = None
         self.search_scan_direction = 1
         self.search_scanning = False
         self.search_scan_gate_index = 0
@@ -338,6 +375,8 @@ class AsvMissionController(Node):
         self.create_subscription(Image, "/camera/image_raw", self.image_callback, 10)
         self.create_subscription(Imu, "/imu", self.imu_callback, qos_profile_sensor_data)
         self.create_subscription(String, "/asv/vision/detections", self.vision_callback, 10)
+        self.create_subscription(String, "/asv/imaging/photo", self.photo_callback, 10)
+        self.capture_pub = self.create_publisher(String, "/asv/imaging/capture", 10)
         self.timer = self.create_timer(0.05, self.control_callback)
 
         self.get_logger().info(
@@ -407,7 +446,9 @@ class AsvMissionController(Node):
 
     def vision_callback(self, message):
         try:
-            self.vision_detections = json.loads(message.data).get("colors", {})
+            payload = json.loads(message.data)
+            self.vision_detections = payload.get("colors", {})
+            self.vision_boxes = payload.get("boxes", {})
             self.last_vision_time = self.now()
         except json.JSONDecodeError:
             self.get_logger().warning("Menerima data vision yang tidak valid")
@@ -446,6 +487,14 @@ class AsvMissionController(Node):
             separators=(",", ":"),
         )
         self.gate_debug_pub.publish(gate_debug)
+
+    def photo_callback(self, message):
+        try:
+            result = json.loads(message.data)
+        except json.JSONDecodeError:
+            return
+        self.photo_result = result
+        self.photos.append(result)
 
     def control_callback(self):
         current_time = self.now()
@@ -492,6 +541,13 @@ class AsvMissionController(Node):
             self.follow_visual_pair(current_time)
             return
 
+        elif self.mission_active and self.state in (
+            MissionState.UNDERWATER_IMAGING,
+            MissionState.SURFACE_IMAGING,
+        ):
+            self.run_imaging(current_time)
+        elif self.mission_active and self.state == MissionState.DOCKING:
+            self.run_docking(current_time)
         elif self.state == MissionState.SURFACE_IMAGING:
             self.handle_imaging(self.surface_pose, "green", MissionState.UNDERWATER_IMAGING, current_time)
         elif self.state == MissionState.UNDERWATER_IMAGING:
@@ -524,6 +580,13 @@ class AsvMissionController(Node):
             and self.route_next >= len(self.route)
             and self.pair_follower.mode.value == "SEARCH"
         ):
+            if self.imaging_mission:
+                self.get_logger().info(
+                    "Route guidance: last gate passed, photographing the boxes and docking"
+                )
+                self.begin_imaging_mission(current_time)
+                self.publish_stop()
+                return
             self.get_logger().info("Route guidance: last gate passed, stopping")
             self.set_state(MissionState.FINISHED, current_time)
             self.publish_stop()
@@ -574,6 +637,15 @@ class AsvMissionController(Node):
                 f"Route guidance: past {gate['id']}, next target index {self.route_next}"
             )
 
+    def _mission_step_label(self):
+        if not getattr(self, "mission_active", False):
+            return "route"
+        if self.state == MissionState.DOCKING:
+            return f"docking:{self.dock_step}"
+        if self.state in (MissionState.UNDERWATER_IMAGING, MissionState.SURFACE_IMAGING):
+            return f"{IMAGING_TARGETS[self.imaging_index]['color']}:{self.imaging_step}"
+        return "done"
+
     def _log_follow_mode_change(self):
         mode = self.pair_follower.mode.value
         previous = getattr(self, "_logged_follow_mode", None)
@@ -586,6 +658,174 @@ class AsvMissionController(Node):
             f"(x={position[0]:.2f} y={position[1]:.2f} heading={self.heading:.2f} "
             f"last_range={self.pair_follower.last_range} error={self.pair_follower.error:.3f})"
         )
+
+    # ---- imaging and docking after the last gate -----------------------------------------
+    def publish_command(self, linear, angular):
+        command = Twist()
+        command.linear.x = linear
+        command.angular.z = angular
+        self.cmd_pub.publish(command)
+
+    def begin_imaging_mission(self, current_time):
+        self.mission_active = True
+        self.imaging_index = 0
+        self._start_imaging_target(current_time)
+
+    def _start_imaging_target(self, current_time):
+        target = IMAGING_TARGETS[self.imaging_index]
+        self.imaging_step = "travel"
+        self.imaging_wp = 0
+        self.imaging_step_start = current_time
+        self.centered_since = None
+        self.photo_requested = False
+        self.photo_result = None
+        self.set_state(
+            MissionState.UNDERWATER_IMAGING
+            if target["color"] == "blue"
+            else MissionState.SURFACE_IMAGING,
+            current_time,
+        )
+
+    def _imaging_step(self, step, current_time):
+        self.imaging_step = step
+        self.imaging_step_start = current_time
+        self.centered_since = None
+
+    def run_imaging(self, current_time):
+        target = IMAGING_TARGETS[self.imaging_index]
+        step = self.imaging_step
+        if step == "travel":
+            waypoint = target["waypoints"][self.imaging_wp]
+            last = self.imaging_wp == len(target["waypoints"]) - 1
+            if self.distance_to(waypoint) > (0.3 if last else 0.6):
+                self.follow_target(waypoint)
+                return
+            if last:
+                self._imaging_step("face", current_time)
+            else:
+                self.imaging_wp += 1
+            self.publish_stop()
+        elif step == "face":
+            error = normalize_angle(bearing_to(self.position, target["box"]) - self.heading)
+            angular, done = face_command(error)
+            if done:
+                self._imaging_step("center", current_time)
+                self.publish_stop()
+            else:
+                self.publish_command(0.0, angular)
+        elif step == "center":
+            box = (
+                pick_box(self.vision_boxes.get(target["color"]))
+                if self._vision_is_fresh(current_time)
+                else None
+            )
+            elapsed = current_time - self.imaging_step_start
+            if box is not None:
+                angular, centered = box_centering_command(box)
+                if not centered:
+                    self.centered_since = None
+                    self.publish_command(0.0, angular)
+                    return
+                if self.centered_since is None:
+                    self.centered_since = current_time
+                self.publish_stop()
+                if current_time - self.centered_since >= 0.5:
+                    self._imaging_step("capture", current_time)
+                return
+            if elapsed > self.imaging_center_timeout:
+                self.get_logger().warning(
+                    f"Box {target['color']} tidak terlihat; foto diambil dari arah perkiraan"
+                )
+                self._imaging_step("capture", current_time)
+                self.publish_stop()
+                return
+            # Not in view: wiggle around the estimated direction until the box shows up.
+            direction = 1.0 if int(elapsed / 2.5) % 2 == 0 else -1.0
+            self.publish_command(0.0, 0.35 * direction)
+        elif step == "capture":
+            self.publish_stop()
+            if not self.photo_requested:
+                if current_time - self.imaging_step_start >= self.photo_settle_time:
+                    self.photo_result = None
+                    request = String()
+                    request.data = json.dumps(
+                        {"label": target["label"], "color": target["color"]}
+                    )
+                    self.capture_pub.publish(request)
+                    self.photo_requested = True
+                    self.photo_request_time = current_time
+                return
+            result = self.photo_result
+            if result is not None and result.get("label") == target["label"]:
+                self.get_logger().info(
+                    f"Foto {target['label']} tersimpan (box terlihat: {result.get('box_visible')})"
+                )
+            elif current_time - self.photo_request_time > self.photo_timeout:
+                self.get_logger().warning(f"Foto {target['label']} tidak terkonfirmasi")
+            else:
+                return
+            self.imaging_index += 1
+            if self.imaging_index < len(IMAGING_TARGETS):
+                self._start_imaging_target(current_time)
+            else:
+                self.begin_docking(current_time)
+
+    def begin_docking(self, current_time):
+        self.dock_step = "travel"
+        self.dock_last_range = None
+        self.dock_last_position = None
+        self.dock_start_position = None
+        self.set_state(MissionState.DOCKING, current_time)
+        self.get_logger().info("Menuju bola biru di dock")
+
+    def run_docking(self, current_time):
+        if self.dock_step == "travel":
+            waypoint = DOCK["waypoints"][0]
+            if self.distance_to(waypoint) > 0.5:
+                self.follow_target(waypoint)
+                return
+            self.dock_step = "align"
+            self.publish_stop()
+        elif self.dock_step == "align":
+            error = normalize_angle(DOCK["heading"] - self.heading)
+            angular, done = face_command(error, tolerance=0.06)
+            if done:
+                self.dock_step = "final"
+                self.dock_start_position = self.position
+                self.publish_stop()
+            else:
+                self.publish_command(0.0, angular)
+        else:
+            self._dock_final_run(current_time)
+
+    def _dock_final_run(self, current_time):
+        aim = (
+            docking_aim(self.vision_detections.get("blue", []))
+            if self._vision_is_fresh(current_time)
+            else None
+        )
+        if aim is not None:
+            bearing, nearest = aim
+            self.dock_last_range = nearest
+            self.dock_last_position = self.position
+            self.publish_command(*docking_command(bearing))
+            return
+        if self.dock_last_range is not None:
+            # Too close for the camera to see whole balls: drive the rest of the way straight.
+            remaining = docking_coast_distance(self.dock_last_range) - math.dist(
+                self.position, self.dock_last_position
+            )
+            if remaining > 0.0:
+                self.publish_command(0.25, 0.0)
+                return
+            self.get_logger().info("Bola biru disentuh, docking selesai")
+        elif math.dist(self.position, self.dock_start_position) > 3.5:
+            self.get_logger().warning("Bola biru tidak terlihat; docking dihentikan")
+        else:
+            self.publish_command(0.25, 0.0)  # creep toward the dock until the balls show up
+            return
+        self.publish_stop()
+        self.set_state(MissionState.FINISHED, current_time)
 
     def follow_target(self, target):
         distance = self.distance_to(target)
@@ -729,6 +969,7 @@ class AsvMissionController(Node):
             f"gate_state={self.gate_tracker.state.value};"
             f"gate_index={self.gate_tracker.gate_index};"
             f"gate_event={self.gate_tracker.last_event};"
+            f"mission_step={self._mission_step_label()};"
             f"follow_mode={self.pair_follower.mode.value};"
             f"pair_error={self.pair_follower.error:.3f};"
             f"cross_track={self.cross_track_error:.3f};"

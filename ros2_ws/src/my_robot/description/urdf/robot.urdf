@@ -255,13 +255,14 @@
       <publish_odom_tf>false</publish_odom_tf>
     </plugin>
     <plugin filename="gz-sim-linearbatteryplugin-system" name="gz::sim::systems::LinearBatteryPlugin">
-      <!--Li-ion battery spec from LIR18650 datasheet-->
+      <!--Li-ion battery spec from LIR18650 datasheet, capacity x10: with 2.5 Ah the plugin cut
+          the power at ~223 s of simulation and the robot froze in the middle of the mission.-->
       <battery_name>linear_battery</battery_name>
       <voltage>4.2</voltage>
       <open_circuit_voltage_constant_coef>4.2</open_circuit_voltage_constant_coef>
       <open_circuit_voltage_linear_coef>-2.0</open_circuit_voltage_linear_coef>
-      <initial_charge>2.5</initial_charge>
-      <capacity>2.5 </capacity>
+      <initial_charge>25</initial_charge>
+      <capacity>25</capacity>
       <resistance>0.07</resistance>
       <smooth_current_tau>2.0</smooth_current_tau>
       <enable_recharge>false</enable_recharge>

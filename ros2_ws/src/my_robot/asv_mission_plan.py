@@ -9,19 +9,21 @@ at the three blue balls beside the dock.
 
 import math
 
-# Order along the track: the blue box comes first, then the green box (see the picture).
+# Order along the track: the blue box comes first, then the green box (see the picture). The
+# path follows the red line drawn on the stream screenshot: down the west side, under the blue
+# box (photo facing north), then above the green box (photo facing south), then along the bottom.
 IMAGING_TARGETS = (
     {
         "label": "underwater_blue",
         "color": "blue",
         "box": (-24.85, -8.78),
-        "waypoints": ((-24.85, -6.40),),
+        "waypoints": ((-27.50, -7.50), (-26.80, -10.40), (-24.85, -11.00)),
     },
     {
         "label": "surface_green",
         "color": "green",
         "box": (-22.05, -12.08),
-        "waypoints": ((-22.05, -7.60), (-22.05, -9.60)),
+        "waypoints": ((-22.05, -10.00),),
     },
 )
 
@@ -29,8 +31,13 @@ DOCK = {
     # Entry point on the dock line, 4 m before the balls, facing the dock (east).
     "waypoints": ((-9.50, -12.75),),
     "heading": 0.0,
+    "line_y": -12.75,  # the middle ball
     "balls": ((-5.34, -11.95), (-5.34, -12.75), (-5.34, -13.70)),
     "ball_radius": 0.30,
+    # base_link x at which the robot has pushed into the balls. The balls are spheres centered
+    # 0.31 m up, so at robot height their reach is only ~0.15 m: contact is at about 0.23 m from
+    # the ball center, measured in simulation (closest approach 0.23-0.28 m).
+    "touch_x": -5.58,
 }
 
 
@@ -70,18 +77,49 @@ def pick_box(boxes, minimum_width_px=60):
     return None
 
 
-def docking_aim(blue_balls, window=1.0):
-    """(bearing, nearest_range) toward the blue ball cluster, or None.
+def docking_aim(blue_balls, window=1.0, minimum_balls=3):
+    """(bearing, nearest_range) toward the middle of the blue ball cluster, or None.
 
-    Averages the bearings of the balls within `window` meters of the nearest one so the robot
-    aims at the middle of the three balls instead of at whichever it sees first.
+    Averages the bearings of the balls within `window` meters of the nearest one. Only trusted
+    when the whole cluster is seen: with one or two of the three balls the mean is biased toward
+    the visible ones and the robot swings toward the edge of the cluster.
     """
     if not blue_balls:
         return None
     nearest = min(ball["estimated_range_m"] for ball in blue_balls)
     cluster = [ball for ball in blue_balls if ball["estimated_range_m"] <= nearest + window]
+    if len(cluster) < minimum_balls:
+        return None
     bearing = sum(ball["bearing_rad"] for ball in cluster) / len(cluster)
     return bearing, nearest
+
+
+def dock_line_command(y, heading, line_y, look_ahead=1.5, gain=1.6, max_turn=0.5):
+    """Angular command that holds the robot on the dock line using the pose estimate."""
+    error = wrap(math.atan2(line_y - y, look_ahead) - heading)
+    return clamp(gain * error, -max_turn, max_turn)
+
+
+class StallDetector:
+    """True when the robot is commanded forward but its position has not advanced."""
+
+    def __init__(self, window=1.5, movement=0.03):
+        self.window = window
+        self.movement = movement
+        self.reference = None
+
+    def reset(self):
+        self.reference = None
+
+    def update(self, now, position, commanded_forward):
+        if not commanded_forward or self.reference is None:
+            self.reference = (now, position)
+            return False
+        reference_time, reference_position = self.reference
+        if math.dist(position, reference_position) > self.movement:
+            self.reference = (now, position)
+            return False
+        return now - reference_time >= self.window
 
 
 def docking_command(bearing, cruise=0.30, gain=1.6, max_turn=0.5):

@@ -1,221 +1,149 @@
-# Simulasi Mobile Robot Berbasis Lomba ASV
+# Simulation lab
 
-Ini merupakan codebase untuk ujian tengah semester yang membuat simulasi
-Gazebo dari robot mobile dengan aturan misi dan tata letak lapangan yang
-terinspirasi dari perlombaan ASV. Tujuan utama proyek ini bukan membuat model
-kapal ASV yang memiliki dinamika air, melainkan menguji navigasi otonom,
-waypoint, imaging, docking, monitoring, dan fail-safe pada platform mobile
-robot di arena yang serupa dengan arena lomba ASV.
+Lingkungan untuk menjalankan simulasi Gazebo secara headless, merekam data
+ground-truth, lalu menganalisis apakah robot benar-benar melewati tengah
+pasangan bola merah-hijau. Semua berjalan di Docker (ROS 2 Jazzy + Gazebo
+Harmonic), sehingga tidak perlu memasang ROS di host.
 
-Karena platform yang digunakan adalah robot beroda, simulasi ini menggunakan
-ground plane dan model diff-drive. Istilah ASV pada nama package, script, dan
-controller merujuk pada aturan serta skenario misi yang diadaptasi, bukan pada
-representasi fisik kapal atau lingkungan air secara penuh.
+## Kamera atas
 
-Ke depannya, proyek ini juga diarahkan untuk dikembangkan menjadi robot mobile
-nyata dan diuji pada lapangan fisik dengan rintangan serta urutan misi yang
-serupa dengan arena ASV. Perlombaan ASV menjadi inspirasi utama dalam
-merancang misi, tata letak lapangan, objek rintangan, imaging, docking, dan
-keselamatan robot.
+World `worlds/asv_field.world` (dan salinan paket di
+`ros2_ws/src/my_robot/worlds/`) memuat model `top_camera`: kamera statis 1000x1000
+px di ketinggian 22 m di atas lapangan kiri (pusat x=-15, y=0), FOV 1,2 rad,
+4 Hz. Gambar: kanan = +x, atas = +y. Topic ROS: `/top_camera/image_raw`.
+Pose ground-truth robot dibaca recorder langsung dari transport Gazebo
+(`/world/asv_field/dynamic_pose/info`); bridge ROS untuk `Pose_V` menghasilkan frame kosong.
 
-## World Gazebo
+## Pemakaian
 
-World lapangan tersedia di `worlds/asv_field.world` untuk Gazebo Harmonic
-(Gazebo Sim). World ini memiliki ground plane berukuran panjang 60 m dan lebar
-30 m. Gambar `images/gambar_lapangan.png` disimpan sebagai referensi tata letak,
-tetapi tidak lagi dirender di world. Tanda lingkaran dibuat sebagai 46 bola
-static, sedangkan enam tanda persegi panjang dibuat sebagai box static. Semua
-objek memiliki collision dan diposisikan mengikuti skala gambar pada bidang.
-Di sekeliling dua lapangan terdapat lima segmen tembok coklat: dua segmen
-horizontal, dua dinding luar, dan satu dinding tengah yang dipakai bersama.
-Garis hitam pada gambar adalah lintasan navigasi, bukan garis atau dinding fisik,
-sehingga tidak dibuat sebagai geometri Gazebo. Waypoint default controller
-mengikuti loop di lapangan kiri dari area dock dan kembali ke dock yang sama;
-lapangan kanan merupakan layout cermin dan tidak dipilih oleh controller default.
-
-Jalankan dari root repository; runner akan memuat ROS 2 Jazzy dan konfigurasi
-network lokalnya sendiri:
+Lewat make: `make lab-build`, `make lab-run NAME=x ARGS="--duration 120"`,
+`make lab-suite`, `make lab-analyze NAME=x GATES=G04-G07`, `make lab-test`,
+`make lab-stream`. Langsung lewat skrip:
 
 ```bash
-./scripts/run_asv_field.zsh
+sim_lab/lab.sh build                 # sekali; BASE_IMAGE=<image ROS lokal> untuk offline
+sim_lab/lab.sh run baseline --duration 300
+sim_lab/lab.sh run offset --spawn -4.0 -11.0 1.7 --duration 120
+sim_lab/lab.sh run full --duration 260 --params route_guidance=true   # seluruh lintasan
+sim_lab/lab.sh analyze baseline      # ulangi analisis tanpa simulasi
+sim_lab/lab.sh test                  # unit test paket di container
 ```
 
-Runner ini menyiapkan konfigurasi ROS 2 dan Gazebo yang sama dengan runner
-robot: discovery dibatasi ke localhost, sedangkan Gazebo memakai IP loopback dan
-partition lokal agar tidak bergantung pada route multicast Cloudflare WARP.
-Runner field dan runner robot masing-masing menyalakan simulator sendiri;
-jalankan salah satunya saja.
+Opsi `lab.sh run`: `--duration S`, `--spawn X Y YAW`, `--gates A-B` (hanya gate itu yang
+wajib dilewati), `--params K=V,...` (parameter controller), `--vision-params K=V,...`
+(parameter node vision), `--stream [PORT]`, `--plant`, `--urdf-sed EXPR`, `--gpu`/`--cpu`.
 
-## Robot ROS 2
+Hasil ada di `sim_lab/runs/<nama>/` (tidak di-commit):
 
-Model mobile robot hasil migrasi berada di `ros2_ws/src/my_robot`. Model ini
-memakai dua roda penggerak, dua caster, IMU, dan kamera yang menghadap ke depan.
-Marker AprilTag/ArUco sudah dihapus dari model.
+| File | Isi |
+|---|---|
+| `report.md`, `summary.json` | verdict PASS/FAIL, tabel gate, metrik gerak |
+| `top.mp4`, `top_final.png` | video dan frame akhir kamera atas dengan jejak robot, gate, mode controller |
+| `top_calib.png` | cek pemetaan: lingkaran biru muda harus tepat di atas bola |
+| `trajectory.csv` | pose ground-truth, perintah, mode, deteksi, estimasi pose controller, yaw IMU (20 Hz) |
+| `detections.jsonl` | keluaran vision (bearing, jarak, diameter) untuk replay offline |
+| `robot_cam/` | frame kamera robot tiap 2 detik simulasi |
+| `launch.log`, `recorder.log`, `meta.json` | log dan real-time factor |
 
-Build dan jalankan simulasi dengan runner standar dari root repository:
-
-```zsh
-./scripts/run_asv_robot.zsh
-```
-
-Runner mengatur environment yang sama untuk Cloudflare WARP, membangun package,
-dan meluncurkan robot. Argumen tambahan diteruskan ke launch file, misalnya:
-
-```zsh
-./scripts/run_asv_robot.zsh --show-args
-```
-
-Jika `ros2 launch` menghasilkan error `invalid choice: 'launch'`, pasang ekstensi
-launch ROS 2 terlebih dahulu:
-
-```zsh
-sudo apt update
-sudo apt install ros-jazzy-ros2launch
-```
-
-Topic kamera yang tersedia adalah `/camera/image_raw` dan
-`/camera/camera_info`. Robot menerima perintah gerak melalui `/cmd_vel`.
-Eksperimen reinforcement learning dipisahkan di `reinforcement-learning/`.
-
-World juga memuat kamera atas statis (`/top_camera/image_raw`, 1000x1000 px di
-ketinggian 22 m di atas lapangan kiri) untuk analisis. Friction caster
-dideklarasikan lewat `<gazebo reference>` di URDF karena blok `<surface>` di
-dalam `<collision>` URDF diabaikan konverter; dengan friction default, caster
-mengerem putaran sehingga yaw hanya ~35% dari perintah. `wheel_separation`
-DiffDrive juga disamakan dengan geometri roda (0,136 m).
-
-Kontrol gerak aktif menggunakan pasangan bola merah-hijau dari kamera secara
-langsung (`asv_pair_follower.py`); daftar waypoint dan gate G01-G10 tidak
-menentukan target gerak. Pasangan yang valid harus lolos pemeriksaan geometri
-(perbedaan jarak maksimal 1,0 m, posisi vertikal serasi, lebar mencukupi, rasio
-diameter bola maksimal 1,5) dan bola merah harus berada di kiri bola hijau;
-pasangan terbalik tidak pernah dilewati. Pasangan yang sedang diikuti
-dipertahankan antar-frame, sehingga pasangan lain yang sedikit lebih dekat
-tidak langsung merebut target.
-
-Hukum kontrol memakai posisi bola di kerangka kamera: lateral = jarak * tan
-(bearing), maju = jarak. Robot mengarah langsung ke titik tengah kedua bola.
-Error arah difilter low-pass, dikurangi deadband lembut 0,02 rad, dan
-dikalikan gain 1,6 sehingga `angular.z` kontinu tanpa lompatan. Kecepatan maju
-turun sampai 35% saat error besar, tetapi tidak pernah berhenti selama pasangan
-terlihat. Mengarah ke titik di depan titik tengah pada garis normal gate
-("carrot") sudah dicoba dan dibuang: normal dihitung dari selisih dua estimasi
-jarak sehingga terlalu noisy, dan di simulasi semua ukuran carrot memperburuk
-pemusatan (lihat `sim_lab/README.md`).
-
-Saat pasangan hilang robot tidak langsung berhenti:
-
-- `COAST`: bila pasangan hilang pada jarak <= 2,4 m (`pair_pass_range`), robot
-  lurus melewati gate karena kedua bola keluar dari FOV sekitar 1,5 m sebelum
-  gate. Pasangan yang lebih jauh dari gate yang sedang dilewati (yaitu gate
-  berikutnya) diabaikan sampai robot hampir mencapai bidang gate
-  (`pair_exit_clearance`, -0,1 m); tanpa itu robot memotong tikungan gate saat ini.
-  Robot tetap lurus sampai 0,5 m melewati bidang gate bila tidak ada pasangan baru.
-  Bila hilang lebih jauh (dropout deteksi), steering terakhir dipertahankan dan
-  dikurangi bertahap selama 0,8 detik.
-- `SEARCH`: bila bola terdekat tidak punya pasangan di kamera (selisih jarak
-  merah-hijau terdekat > 1 m), robot memutar di tempat ke arah pasangannya
-  (hanya merah terdekat: putar kanan, hanya hijau terdekat: putar kiri) dan tidak
-  maju. Bila tidak ada bola sama sekali, robot maju 1,5 m lalu menyapu di tempat
-  (kiri, kanan, tengah, memakai heading odometri; arah pertama
-  `search_turn_direction`, default kiri) dan mengulang.
-
-Data deteksi yang lebih tua dari 0,6 detik dianggap hilang. Odometer stale,
-timeout misi, dan pelanggaran geofence tetap memicu `FAIL_SAFE`. Mode dan
-error kontrol tersedia di `/asv/monitoring` sebagai `follow_mode` dan
-`pair_error`. Parameter yang dapat diatur: `pair_steering_gain`,
-`pair_pass_range`, `pair_exit_clearance`, `search_turn_direction`,
-`cruise_speed`, dan `max_angular_speed`.
-
-Jarak antar-segmen lintasan (G03 ke G04 dan G07 ke G08, sekitar 9-10 m)
-melebihi batas deteksi 5 m, sehingga pencarian murni visual berhenti di ujung
-segmen. Menaikkan `max_ball_range_m` ke 12 m justru memperburuk (robot mengikuti
-gate yang jauh dan melewati gate berikutnya). Untuk menjalankan seluruh lintasan
-tersedia opsi `route_guidance:=true` (default mati, kontrol tetap murni visual):
-
-- Peta gate G01-G10 hanya dipakai saat tidak ada pasangan terlihat. Robot menuju
-  titik 4 m sebelum gate berikutnya, menghadap tengah gate, lalu vision mengambil
-  alih seperti biasa. Target maju ketika robot (odometri) melewati bidang gate
-  (`route_pass_margin` 0,3 m, `route_pass_lateral` 2,5 m). Setelah gate terakhir
-  robot berhenti (`FINISHED`).
-- Opsi ini memakai heading dari orientasi IMU (`use_imu_heading`, otomatis aktif
-  bersama `route_guidance`) dan jarak dari odometri roda. Heading odometri roda
-  menyimpang 0,2-0,3 rad dan posisi sampai beberapa meter setelah sapuan putar
-  di tempat, sehingga progres rute macet dan geofence bisa salah memicu.
-- Di simulasi: 6 dari 6 run lintasan penuh lulus 10/10 gate (offset maksimum
-  0,13-0,26 m, tanpa sentuhan bola, selesai dalam sekitar 110 detik simulasi).
-
-Cara menjalankan: `ros2 launch my_robot asv_gazebo.launch.py` lalu atur parameter
-controller `route_guidance:=true`, atau di lab
-`make lab-run NAME=x ARGS="--duration 260 --params route_guidance=true"`.
-
-Rentang warna merah dipersempit ke hue 0-8 dan 170-179: dinding coklat (hue 14-15)
-sebelumnya ikut masuk mask merah, dan lubang bundar di dinding di belakang bola
-hijau terdeteksi sebagai bola merah palsu persis di posisi bola hijau. Follower
-juga menolak pasangan yang lebar lateralnya di luar 0,9-3,2 m (lebar gate 1,8 m).
-
-Lab simulasi headless dengan kamera atas dan analisis otomatis tersedia di
-`sim_lab/` (lihat `sim_lab/README.md`).
-
-Gate tracker masih memperbarui data diagnostik berdasarkan urutan gate kiri,
-tetapi state `SEARCH`/`DRIVE`, waypoint, dan checkpoint-nya tidak lagi
-mengendalikan gerak. Status diagnostik tersedia di `/asv/monitoring` melalui
-`gate_state`, `gate_index`, dan `gate_event`; visualisasi juga tersedia di
-`/asv/gate_debug`. Robot tidak otomatis berhenti setelah G10 dalam mode kontrol
-visual ini.
-
-Topic `/asv/gate_debug` dan dashboard `make python-gui` menampilkan referensi
-posisi bola, estimasi posisi dari kamera, state FSM, dan overlay kandidat kamera.
-Dashboard kamera menampilkan garis vertikal kuning di tengah frame sebagai
-acuan sumbu target, jalur menuju midpoint gate, dan label `DETECTED BALL` untuk
-bola dari pasangan terdekat yang dipilih controller. Bola merah di sisi kiri
-dan hijau di sisi kanan ditampilkan dengan midpoint beserta koordinatnya.
-Deteksi bola dibatasi ke estimasi jarak maksimal 5 m (`max_ball_range_m`);
-estimasi ini berasal dari diameter bola dalam piksel dan diameter fisik yang
-dikonfigurasi, bukan dari sensor depth. Siluet bola parsial kini diterima bila
-dukungan tepi lingkarannya mencapai minimal 28% dari keliling.
-World lapangan kiri dan kanan masing-masing memuat 10 pasangan gate merah-hijau.
-Controller tetap memakai odometri untuk monitoring posisi, geofence, dan
-fail-safe; IMU tersedia sebagai sensor simulasi tambahan tetapi bukan
-prasyarat kontrol visual.
-
-## Perintah Make
-
-Dari root repository, tampilkan daftar target dengan `make` atau `make help`:
+## Live view (stream video)
 
 ```bash
-make build        # build package ROS 2 my_robot
-make test         # jalankan unit test package ROS
-make headless     # jalankan robot dengan Gazebo headless
-make gazebo-gui   # jalankan robot dengan GUI Gazebo
-make motion-test-gui # loop tes gerak + dashboard, hentikan dengan Ctrl+C
-make python-gui   # jalankan dashboard monitor Python
+make lab-stream                      # simulasi, stream di http://<server>:8081/
+make lab-stream PORT=8090 DURATION=300 ARGS="--params route_guidance=true"
+STREAM_BIND=127.0.0.1 make lab-stream   # hanya lokal, akses lewat port forwarding VS Code
+docker rm -f asv_lab_live            # hentikan lebih awal
 ```
 
-Target `make lab-*` menjalankan lab simulasi di Docker yang merekam dan
-menganalisis otomatis (`lab-build`, `lab-test`, `lab-run NAME=x`, `lab-suite`,
-`lab-analyze NAME=x`); `make headless` dan `make gazebo-gui` hanya menjalankan
-simulasi tanpa merekam. Detail di `sim_lab/README.md`.
+Halaman utama menampilkan kamera atas (jejak robot, gate, mode controller), kamera
+robot dengan HUD, dan status live termasuk gate yang sudah dilewati beserta offsetnya.
+Endpoint lain: `/top.mjpg`, `/robot.mjpg`, `/status.json`. Port hanya terbuka selama
+run berlangsung. Stream tidak memakai autentikasi dan Docker mempublikasikan port
+langsung (melewati ufw), jadi pakai `STREAM_BIND=127.0.0.1` bila jaringannya tidak tepercaya.
 
-`make headless` dan `make gazebo-gui` masing-masing membangun package sebelum
-launch. Dashboard Python menampilkan kamera, odometri, status misi, dan jumlah
-kandidat bola warna. Jalankan `make python-gui` di terminal kedua setelah
-simulasi robot berjalan agar topiknya tersedia. Dashboard ini hanya untuk
-monitoring dan tidak mengirim perintah gerak.
-
-`make motion-test-gui` menjalankan Gazebo tanpa mission controller dan
-mengulang tes maju, mundur, putar kiri, lalu putar kanan. Setiap gerak
-berlangsung 1 detik pada kecepatan 0,15 m/s atau 0,3 rad/s, dengan jeda
-berhenti 0,25 detik. Dashboard dibuka otomatis dan menampilkan nama gerakan
-serta perintahnya. Tekan Ctrl+C untuk menghentikan loop.
-
-Target tambahan `make field` menjalankan world lapangan tanpa robot. Jalankan
-hanya satu simulator pada satu waktu; jangan gabungkan target `field` dengan
-`headless` atau `gazebo-gui`.
-
-Jika GUI masih kosong setelah percobaan sebelumnya, jalankan kembali dengan
-script yang sama:
+## Run berurutan yang diawasi
 
 ```bash
-./scripts/run_asv_field.zsh
+sim_lab/loop.sh --runs 5 --tag best --label "catatan" --duration 260 --stream 8081 \
+    --params route_guidance=true
+touch sim_lab/runs/STOP              # berhenti setelah run yang sedang berjalan
 ```
+
+Tiap run selesai menambah satu baris di `sim_lab/runs/ledger.tsv` (gate, offset, kontak,
+jarak terdekat, RTF). `--params` dan `--vision-params` bisa dipakai di `lab.sh run` dan
+`loop.sh` untuk mencoba konfigurasi. Nilai bulat ditulis sebagai double (ROS menolak
+override integer pada parameter double). Run memakai banyak CPU: jalankan seperlunya.
+
+## Kriteria lulus
+
+`analyze.py` memeriksa: seluruh 10 gate dilewati berurutan, offset jalur dari
+titik tengah gate <= 0,30 m, robot tidak menyentuh bola (jarak pusat < 0,44 m),
+tidak diam > 5 detik di luar sapuan pencarian, tidak lebih dari 20 balikan tanda
+`angular.z` per menit saat `TRACK`, dan tidak masuk `FAIL_SAFE` sebelum semua gate wajib
+terlewati. Posisi bola dibaca langsung dari file world.
+
+## Catatan
+
+- Render GPU NVIDIA (default bila runtime Docker `nvidia` ada) memberi real-time
+  factor ~1,0; render software (`--cpu`) hanya ~0,2-0,3.
+- Tiap container dibatasi `--cpus 3` (`LAB_CPUS=n` untuk mengubah) agar kondisi sama
+  antar run. Vision berjalan di waktu dinding, jadi RTF yang berbeda mengubah
+  perilaku; `suite.sh` menampilkan RTF dan memperingatkan bila < 0,85. Jangan
+  membandingkan suite dengan RTF berbeda. Enam sampai tujuh run paralel memberi
+  RTF sekitar 0,7-0,8.
+- Beberapa run dapat berjalan paralel; tiap run memakai partisi Gazebo dan
+  domain ROS sendiri.
+- `lab.sh` membaca `in_container.sh` sekali saat run dimulai; mengedit kode saat run
+  baru saja dimulai tetap berisiko karena paket dibangun dari repo di awal run.
+
+## Temuan yang dibuat dengan lab ini
+
+- **Plant**: `lab.sh run X --plant` menjalankan perintah open-loop tanpa controller.
+  Sebelum perbaikan URDF, `angular.z` 0,5 hanya menghasilkan 0,17 rad/s dan
+  saat maju `angular.z` +-0,25 menghasilkan putaran nol, padahal roda berputar
+  tepat sesuai perintah (roda slip). Penyebab: friction `<surface>` di URDF
+  diabaikan sehingga caster ber-mu 1 menjadi rem, ditambah `wheel_separation`
+  0,104 padahal roda terpasang 0,136. Setelah perbaikan rasio aktual/perintah ~1,0.
+- **Carrot** (membidik titik di depan titik tengah gate), uji terkontrol RTF 0,71,
+  7 skenario: carrot 0,0 lulus 7/7 (offset 0,02-0,10 m, tanpa getaran/kontak);
+  0,1 lulus 7/7 tetapi offset sampai 0,30 m; 0,2 lulus 6/7; 0,35 lulus 3/7;
+  0,5 lulus 0/7. Dipilih membidik langsung titik tengah.
+- **Penyelarasan normal gate saat COAST**: lebih buruk (offset 0,3-0,66 m),
+  karena normal dari selisih jarak terlalu noisy. Dibuang.
+- **Kecepatan**: 0,4 dan 0,3 m/s tidak konsisten lebih baik dari 0,55 m/s pada
+  controller yang sama, jadi `cruise_speed` tidak diubah.
+- **Pasangan berikutnya terlalu dini**: tanpa mengabaikan pasangan yang lebih jauh
+  saat melewati gate, robot membelok ke gate berikutnya sebelum melewati gate
+  saat ini (offset G01 -0,35 m, bola tersentuh).
+- **Satu bola saja terlihat**: robot dulu merayap lurus buta ke bola itu dan
+  menabrak; sekarang memutar ke arah pasangannya.
+- **Sapuan pencarian**: sapuan lebar ke kiri dulu butuh 8,1-8,8 detik simulasi untuk
+  menemukan G03 setelah G02; sapuan bertahap (+-46 derajat lalu +-100 derajat, 0,7 rad/s)
+  menurunkannya menjadi 3,1-3,2 detik.
+- **Jangkauan vision 12 m** (`--vision-params max_ball_range_m=12`), lintasan penuh, 2 run:
+  lebih buruk dari 5 m. Setelah G02, G03 tidak masuk FOV tetapi G04-G07 terlihat jauh,
+  sehingga robot mengikuti G04 selama 18 detik dan melewati G03 sepenuhnya
+  (G03 tidak terlewati di kedua run, satu run menyentuh bola). Pemilihan pasangan
+  terdekat tidak tahu gate mana yang berikutnya; batas 5 m justru menjaga urutan gate.
+  Menjembatani jarak 10 m antar-segmen butuh petunjuk di luar vision.
+- **Odometri roda menyimpang**: setelah sapuan putar di tempat, heading odometri
+  melenceng 0,2-0,3 rad dan posisi 1,4 m (60 detik) sampai 3,6 m (100 detik) dari
+  ground-truth; integral gyro IMU hanya 0,002-0,003 rad. Orientasi IMU (kuaternion
+  mutlak) dipakai untuk heading dan odometri roda hanya untuk jarak. Penyimpangan ini
+  juga pernah memicu geofence (`FAIL_SAFE`) di G08-G10 yang dekat batas x = -28,5 m.
+- **Bola merah palsu**: dinding coklat (hue 14-15) masuk rentang merah lama (0-15). Bola
+  hijau di depan dinding meninggalkan lubang bundar di mask merah yang dideteksi Hough
+  sebagai bola merah di posisi bola hijau; berpasangan dengan bola hijau itu menjadi
+  "gate" selebar nol, robot membidik bola hijau dan menyentuhnya (1 dari 4 run, di G03).
+  Rentang merah kini hue 0-8/170-179 dan pasangan dengan lebar di luar 0,9-3,2 m ditolak.
+- **Route guidance** (`--params route_guidance=true`, lihat README utama): lintasan penuh,
+  6 dari 6 run lulus 10/10 gate, tanpa sentuhan bola, offset maksimum 0,13-0,26 m,
+  selesai 107-111 detik simulasi. Terverifikasi lagi 2 dari 2 setelah commit.
+- **Progres rute berbasis hitungan pass** (pass ke-n = gate ke-n, odometri hanya
+  pengaman): 0 dari 6 run, semuanya berhenti di G07. Pada G05-G07 (jarak 1,85 m)
+  robot melewati dua gate dalam satu periode TRACK, sehingga pass yang tercatat
+  kurang dan target tertinggal di gate yang sudah dilewati. Berbasis bidang gate
+  (posisi melewati bidang gate, bisa melompati beberapa gate) lulus 6 dari 6, jadi
+  itu yang dipakai.
+- **Kondisi pengujian**: hasil bergantung pada real-time factor karena vision
+  berjalan di waktu dinding. Uji dengan kondisi sama (`--cpus 3`). Run tunggal bisa
+  macet fisik di titik spawn (1 dari 14); ulangi bila `closest` besar dan `search s` nol.

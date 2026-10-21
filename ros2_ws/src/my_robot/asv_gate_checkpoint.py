@@ -118,6 +118,7 @@ class GateCheckpointTracker:
         self.partial_pair_blocked = False
         self.red_detected = False
         self.green_detected = False
+        self.unmatched_nearest_color = None
 
     @property
     def current_gate(self):
@@ -151,6 +152,10 @@ class GateCheckpointTracker:
         )
         self.red_detected = bool(red_detections)
         self.green_detected = bool(green_detections)
+        self.unmatched_nearest_color = self._unmatched_nearest_color(
+            red_detections,
+            green_detections,
+        )
         candidates = self._candidate_pairs(colors, position, heading)
         observed_pair = self._match_expected_gate(candidates, gate)
         self.last_observed_pair = observed_pair
@@ -232,6 +237,28 @@ class GateCheckpointTracker:
             cls._valid_detections(colors.get("red", []))
             or cls._valid_detections(colors.get("green", []))
         )
+
+    def _unmatched_nearest_color(self, reds, greens):
+        if not reds:
+            return "green" if greens else None
+        if not greens:
+            return "red"
+
+        nearest_red = min(reds, key=lambda detection: detection["range"])
+        nearest_green = min(greens, key=lambda detection: detection["range"])
+        if (
+            abs(nearest_red["range"] - nearest_green["range"])
+            <= self.maximum_pair_range_delta
+        ):
+            return None
+        nearest_color, nearest_detection = min(
+            (
+                ("red", nearest_red),
+                ("green", nearest_green),
+            ),
+            key=lambda item: item[1]["range"],
+        )
+        return nearest_color if nearest_detection else None
 
     def _update_checkpoint(self, gate, position):
         center = self.gate_center(gate)
@@ -368,6 +395,7 @@ class GateCheckpointTracker:
             "partial_pair_blocked": self.partial_pair_blocked,
             "red_detected": self.red_detected,
             "green_detected": self.green_detected,
+            "unmatched_nearest_color": self.unmatched_nearest_color,
         }
 
     @staticmethod

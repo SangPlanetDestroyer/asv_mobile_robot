@@ -172,11 +172,11 @@ def pair_order_correction_turn(scan_direction, scan_speed=0.25):
     return -scan_speed if scan_direction > 0 else scan_speed
 
 
-def single_color_search_turn(red_detected, green_detected, scan_speed=0.25):
-    if green_detected and not red_detected:
-        return scan_speed
-    if red_detected and not green_detected:
+def unmatched_color_search_turn(color, scan_speed=0.25):
+    if color == "red":
         return -scan_speed
+    if color == "green":
+        return scan_speed
     return None
 
 
@@ -496,9 +496,8 @@ class AsvMissionController(Node):
         self.cmd_pub.publish(command)
 
     def search_for_visible_gate_color(self, gate):
-        angular_speed = single_color_search_turn(
-            self.gate_tracker.red_detected,
-            self.gate_tracker.green_detected,
+        angular_speed = unmatched_color_search_turn(
+            self.gate_tracker.unmatched_nearest_color,
         )
         if angular_speed is None:
             if self.gate_tracker.state == GateState.SEARCH:

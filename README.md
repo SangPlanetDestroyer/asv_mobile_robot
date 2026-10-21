@@ -119,10 +119,11 @@ Saat pasangan gate terdeteksi tetapi hijau berada di kiri garis tengah atau
 merah di kanan, controller tetap di `SEARCH` dan berputar berlawanan arah
 sapuan sampai kedua bola terdeteksi pada sisi yang benar.
 Gerak menuju gate hanya dimulai setelah pasangan merah dan hijau sama-sama
-terdeteksi serta cocok. Jika hanya satu warna terlihat, robot mencari ulang
-pasangan tanpa maju: hijau terdeteksi saja (hijau=`True`, merah=`False`)
-memerintahkan putar kiri, sedangkan merah saja memerintahkan putar kanan.
-Posisi bola yang hilang tidak diperkirakan dari koordinat gate.
+terdeteksi serta cocok. Jika bola terdekat dari suatu warna tidak memiliki
+kandidat warna lawan dalam selisih jarak maksimal 1,0 m, robot mencari pasangan
+tanpa maju: bola merah terdekat memerintahkan putar kanan, sedangkan bola hijau
+terdekat memerintahkan putar kiri. Posisi bola yang hilang tidak diperkirakan
+dari koordinat gate.
 Status misi dan checkpoint juga tersedia di `/asv/monitoring` melalui
 `gate_state`, `gate_index`, dan `gate_event`; jumlah target default adalah 10
 pasangan.

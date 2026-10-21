@@ -200,6 +200,33 @@ class GateCheckpointTrackerTests(unittest.TestCase):
         self.assertTrue(self.tracker.partial_pair_blocked)
         self.assertFalse(self.tracker.red_detected)
         self.assertTrue(self.tracker.green_detected)
+        self.assertEqual(self.tracker.unmatched_nearest_color, "green")
+
+    def test_unmatched_nearest_color_turns_toward_its_missing_partner(self):
+        colors = gate_detections(self.position, self.heading)
+        colors["red"][0]["estimated_range_m"] = 4.0
+        colors["green"][0]["estimated_range_m"] = 1.0
+        colors["green"].append(
+            {
+                **colors["green"][0],
+                "estimated_range_m": 4.5,
+            }
+        )
+
+        self.tracker.update(colors, self.position, self.heading)
+
+        self.assertEqual(self.tracker.unmatched_nearest_color, "green")
+        self.assertTrue(self.tracker.partial_pair_blocked)
+
+    def test_closest_red_without_green_in_matching_range_is_selected(self):
+        colors = gate_detections(self.position, self.heading)
+        colors["red"][0]["estimated_range_m"] = 1.0
+        colors["green"][0]["estimated_range_m"] = 4.0
+
+        self.tracker.update(colors, self.position, self.heading)
+
+        self.assertEqual(self.tracker.unmatched_nearest_color, "red")
+        self.assertTrue(self.tracker.partial_pair_blocked)
 
     def test_lost_color_in_drive_stops_pair_tracking(self):
         self.tracker.update(

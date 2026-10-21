@@ -19,6 +19,9 @@ Usage:
       --urdf-sed EXPR   sed -E expression applied to the installed URDF (experiments)
       --gpu / --cpu     force NVIDIA GPU or software rendering (default: GPU when Docker has the nvidia runtime)
   sim_lab/lab.sh analyze [--gates A-B] [--mission] NAME...  Re-run the analysis on recorded runs
+  sim_lab/lab.sh build-rviz                 Build the optional RViz image (asv-lab-rviz)
+  sim_lab/lab.sh rviz-snapshot [OUT.png] [WAIT_S]  Run the mission with RViz under Xvfb, save a screenshot
+                                            (GATES=G03,G07,G13 saves OUT-<gate>.png as each gate is passed)
   sim_lab/lab.sh test                       Run the package unit tests in the container
   sim_lab/lab.sh gui-snapshot RUN [OUT.png] Render the monitor GUI with the photos of RUN (a mission run)
 USAGE
@@ -29,6 +32,10 @@ image_exists() { docker image inspect "$IMAGE" >/dev/null 2>&1; }
 case "${1:-}" in
 build)
     docker build -t "$IMAGE" ${BASE_IMAGE:+--build-arg BASE_IMAGE="$BASE_IMAGE"} sim_lab
+    ;;
+build-rviz)
+    image_exists || { echo "image $IMAGE missing, run: sim_lab/lab.sh build" >&2; exit 1; }
+    docker build -f sim_lab/Dockerfile.rviz --build-arg BASE_IMAGE="$IMAGE" -t "${IMAGE%%:*}-rviz:latest" sim_lab
     ;;
 run)
     shift
@@ -81,6 +88,16 @@ test)
     image_exists || { echo "image $IMAGE missing" >&2; exit 1; }
     docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/h -v "$PWD:/ws" -w /ws/ros2_ws/src/my_robot --entrypoint bash "$IMAGE" \
         -c 'source /opt/ros/jazzy/setup.bash && PYTHONPATH=.:$PYTHONPATH python3 -m unittest discover -s test -p "test_*.py"'
+    ;;
+rviz-snapshot)
+    rimage="${IMAGE%%:*}-rviz:latest"
+    docker image inspect "$rimage" >/dev/null 2>&1 || { echo "image $rimage missing, run: sim_lab/lab.sh build-rviz" >&2; exit 1; }
+    out=${2:-sim_lab/runs/rviz.png}; wait_s=${3:-190}
+    mkdir -p "$(dirname "$out")"
+    docker run --rm --name asv_lab_rviz --cpus 6 --user "$(id -u):$(id -g)" --gpus all -e NVIDIA_DRIVER_CAPABILITIES=all \
+        -e HOME=/tmp/h -e GZ_IP=127.0.0.1 -e GZ_PARTITION=asv_lab_rviz -e ROS_DOMAIN_ID=$(( (RANDOM % 100) + 101 )) \
+        -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST -e OUT="/ws/$out" -e WAIT="$wait_s" -e GATES="${GATES:-}" \
+        -v "$PWD:/ws" --entrypoint bash "$rimage" /ws/sim_lab/in_container_rviz.sh
     ;;
 gui-snapshot)
     image_exists || { echo "image $IMAGE missing" >&2; exit 1; }

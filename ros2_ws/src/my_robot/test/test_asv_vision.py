@@ -10,6 +10,7 @@ from asv_vision import (
     build_color_mask,
     detect_ball_circles,
     detect_boxes,
+    draw_debug_image,
 )
 
 
@@ -143,6 +144,20 @@ class BoxDetectionTests(unittest.TestCase):
 
         self.assertEqual(len(boxes), 2)
         self.assertGreater(boxes[0]["pixel_area"], boxes[1]["pixel_area"])
+
+
+class DebugImageTests(unittest.TestCase):
+    def test_debug_image_draws_the_centerline_balls_and_boxes_without_touching_the_input(self):
+        image = np.zeros((480, 640, 3), dtype=np.uint8)
+        colors = {"red": [{"bbox": [100, 100, 40, 40], "estimated_range_m": 3.2}], "green": []}
+        boxes = {"blue": [{"bbox": [300, 300, 100, 60], "estimated_range_m": 2.0}], "green": []}
+
+        debug = draw_debug_image(image, colors, boxes)
+
+        self.assertEqual(int(image.sum()), 0)  # the input frame is left alone
+        self.assertEqual(tuple(debug[10, 320]), (0, 255, 255))  # vertical center line
+        self.assertTrue(debug[120:140, 100:140].any())  # circle outline around the red ball
+        self.assertEqual(tuple(debug[300, 350]), (255, 120, 0))  # blue box outline (BGR)
 
 
 if __name__ == "__main__":

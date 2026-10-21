@@ -58,6 +58,19 @@ DOCK = {
 }
 
 
+# Boxes on the left field (center x, y, size x, y, z), from the world file, for the RViz markers.
+COURSE_BOXES = (
+    {"name": "box_blue", "color": "blue", "center": (-24.85, -8.78), "size": (1.55, 0.80, 0.60)},
+    {"name": "box_green", "color": "green", "center": (-22.05, -12.08), "size": (1.35, 0.75, 0.60)},
+    {"name": "dock", "color": "brown", "center": (-4.47, -12.82), "size": (1.35, 2.40, 0.60)},
+)
+
+
+def yaw_to_quaternion(yaw):
+    """(x, y, z, w) of a rotation about the vertical axis."""
+    return 0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0)
+
+
 PHOTO_TOPIC_PREFIX = "/asv/imaging"
 
 

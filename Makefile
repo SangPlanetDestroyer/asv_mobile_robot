@@ -1,7 +1,7 @@
 SHELL := /bin/zsh
 .DEFAULT_GOAL := help
 
-.PHONY: help build test headless gazebo-gui motion-test-gui python-gui field \
+.PHONY: help build test headless gazebo-gui rviz motion-test-gui python-gui field \
 	lab-build lab-test lab-run lab-suite lab-analyze lab-stream
 
 help:
@@ -11,6 +11,7 @@ help:
 	  '  make test        Jalankan unit test checkpoint gate' \
 	  '  make headless    Jalankan robot + Gazebo tanpa GUI Gazebo' \
 	  '  make gazebo-gui  Jalankan robot + GUI Gazebo' \
+	  '  make rviz        Jalankan robot + GUI Gazebo + RViz (konfigurasi rviz/asv.rviz)' \
 	  '  make motion-test-gui Jalankan loop tes gerak di Gazebo + dashboard' \
 	  '  make python-gui  Jalankan dashboard monitor Python (Tkinter)' \
 	  '  make field       Jalankan world lapangan tanpa robot' \
@@ -34,6 +35,9 @@ headless:
 
 gazebo-gui:
 	./scripts/run_asv_robot.zsh gui:=true
+
+rviz:
+	./scripts/run_asv_robot.zsh gui:=true rviz:=true
 
 motion-test-gui:
 	./scripts/run_asv_robot.zsh gui:=true enable_mission_controller:=false enable_motion_test:=true

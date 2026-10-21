@@ -239,6 +239,32 @@ def _duplicates_circle(candidate, existing):
     return False
 
 
+DEBUG_COLORS = {"red": (0, 0, 255), "green": (0, 200, 0), "blue": (255, 120, 0)}
+
+
+def draw_debug_image(image, colors, boxes):
+    """Camera frame with every detection drawn on it, for RViz or any image viewer (BGR)."""
+    debug = image.copy()
+    height, width = debug.shape[:2]
+    cv2.line(debug, (width // 2, 0), (width // 2, height - 1), (0, 255, 255), 1)
+    for color, detections in colors.items():
+        outline = DEBUG_COLORS.get(color, (255, 255, 255))
+        for detection in detections:
+            x, y, box_width, box_height = detection["bbox"]
+            center = (int(x + box_width / 2), int(y + box_height / 2))
+            cv2.circle(debug, center, max(int(box_width / 2), 2), outline, 2)
+            cv2.putText(debug, f"{color[0].upper()} {detection['estimated_range_m']:.1f}m",
+                        (x, max(y - 6, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, outline, 1)
+    for color, found in boxes.items():
+        outline = DEBUG_COLORS.get(color, (255, 255, 255))
+        for box in found:
+            x, y, box_width, box_height = box["bbox"]
+            cv2.rectangle(debug, (x, y), (x + box_width, y + box_height), outline, 3)
+            cv2.putText(debug, f"BOX {color} {box['estimated_range_m']:.1f}m",
+                        (x, max(y - 6, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, outline, 2)
+    return debug
+
+
 def annotate_photo(image, label, box):
     """Draw the detected box and the label on a copy of the photo."""
     annotated = image.copy()
@@ -286,6 +312,7 @@ class AsvVision(Node):
         self.photo_count = 0
         self.photo_image_pubs = {}
         self.photo_info_pubs = {}
+        self.debug_pub = self.create_publisher(Image, "/asv/vision/debug_image", 1)
 
         self.detection_pub = self.create_publisher(String, "/asv/vision/detections", 10)
         self.status_pub = self.create_publisher(String, "/asv/vision/status", 10)
@@ -347,6 +374,9 @@ class AsvVision(Node):
             "colors": colors,
             "boxes": boxes,
         }
+
+        if self.debug_pub.get_subscription_count() > 0:
+            self.debug_pub.publish(self.bgr_to_message(draw_debug_image(image, colors, boxes)))
 
         output = String()
         output.data = json.dumps(detections, separators=(",", ":"))
@@ -432,6 +462,17 @@ class AsvVision(Node):
         self.publish_photo(record)
         self.get_logger().info(f"Foto {label}: {path} (box terlihat: {box is not None})")
 
+    def bgr_to_message(self, image):
+        message = Image()
+        message.header.stamp = self.get_clock().now().to_msg()
+        message.header.frame_id = "camera_link"
+        message.height, message.width = image.shape[:2]
+        message.encoding = "bgr8"
+        message.is_bigendian = 0
+        message.step = message.width * 3
+        message.data = image.tobytes()
+        return message
+
     def publish_photo_image(self, label, image, record=None):
         """Publish the annotated photo so a monitor on another machine does not need the file.
 
@@ -455,15 +496,7 @@ class AsvVision(Node):
             info = String()
             info.data = json.dumps(record, separators=(",", ":"))
             info_publisher.publish(info)
-        message = Image()
-        message.header.stamp = self.get_clock().now().to_msg()
-        message.header.frame_id = "camera_link"
-        message.height, message.width = image.shape[:2]
-        message.encoding = "bgr8"
-        message.is_bigendian = 0
-        message.step = message.width * 3
-        message.data = image.tobytes()
-        publisher.publish(message)
+        publisher.publish(self.bgr_to_message(image))
 
     def publish_photo(self, record):
         output = String()

@@ -212,6 +212,32 @@ Controller tetap memakai odometri untuk monitoring posisi, geofence, dan
 fail-safe; IMU tersedia sebagai sensor simulasi tambahan tetapi bukan
 prasyarat kontrol visual.
 
+## RViz
+
+```bash
+make rviz        # robot + GUI Gazebo + RViz dengan rviz/asv.rviz
+# atau: ros2 launch my_robot asv_gazebo.launch.py rviz:=true
+```
+
+`rviz:=true` menyalakan `asv_rviz_publisher` dan RViz dengan konfigurasi `rviz/asv.rviz`. Fixed frame
+adalah `field` (koordinat world file, sama dengan tabel gate dan controller), tampilan dari atas.
+Yang ditampilkan:
+
+| Display | Topic | Isi |
+|---|---|---|
+| Lapangan G01-G13 dan box | `/asv/course_markers` | bola gate merah/hijau, titik tengah dan arah gate, titik foto G11/G12, gate dock G13 (bola biru) dan titik berhentinya, box biru/hijau/dock |
+| Jalur rencana | `/asv/plan_path` | jalur yang sedang diikuti controller (poligon `masuk, pra-pendekatan, pusat gate`, titik foto, dock); kosong saat mengikuti pasangan bola dengan vision |
+| Jejak estimasi controller | `/asv/path/estimated` | riwayat pose yang diyakini controller (heading IMU + jarak odometri roda) |
+| Jejak odometri roda | `/asv/path/wheel_odom` | odometri roda mentah di frame lapangan; selisihnya dari jejak di atas adalah drift yang dibuang oleh heading IMU; mati secara default, centang di panel Displays untuk melihatnya |
+| Pose robot, model robot, TF | `/asv/pose_estimate`, `/robot_description` | `field -> base_link` dari pose estimasi controller |
+| Status | `/asv/status_marker` | teks di atas robot: langkah misi (mis. `G11:face`) dan mode (`TRACK`/`COAST`/`SEARCH`) |
+| Kamera depan, Deteksi vision | `/camera/image_raw`, `/asv/vision/debug_image` | kamera dan bola/box yang dideteksi beserta jaraknya |
+| Foto G11 dan G12 | `/asv/imaging/underwater_blue`, `/asv/imaging/surface_green` | foto box, Durability Transient Local |
+| Kamera atas (mati) | `/top_camera/image_raw` | hanya simulasi, nyalakan bila perlu |
+
+Gambar debug vision hanya dihitung bila ada yang berlangganan. Ground-truth simulasi tidak ditampilkan
+(bridge Gazebo `Pose_V` ke ROS menghasilkan frame kosong; ground-truth hanya dipakai lab).
+
 ## Perintah Make
 
 Dari root repository, tampilkan daftar target dengan `make` atau `make help`:

@@ -12,13 +12,31 @@ from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
 
-def detect_ball_circles(mask, width, height, diameter_m, horizontal_fov=1.047, min_blob_area=120.0):
+def detect_ball_circles(
+    mask,
+    width,
+    height,
+    diameter_m,
+    horizontal_fov=1.047,
+    min_blob_area=120.0,
+    max_range_m=5.0,
+):
     """Estimate ball circles from complete silhouettes and visible edge arcs."""
-    if width <= 0 or height <= 0 or diameter_m <= 0.0:
+    if (
+        width <= 0
+        or height <= 0
+        or diameter_m <= 0.0
+        or horizontal_fov <= 0.0
+        or max_range_m <= 0.0
+    ):
         return []
 
     focal_length_px = width / (2.0 * math.tan(horizontal_fov / 2.0))
-    minimum_radius = max(6, round(min(width, height) * 0.0125))
+    minimum_radius = max(
+        6,
+        round(min(width, height) * 0.0125),
+        math.ceil(focal_length_px * diameter_m / (2.0 * max_range_m)),
+    )
     maximum_radius = max(minimum_radius + 1, round(min(width, height) * 0.45))
     blurred = cv2.GaussianBlur(mask, (9, 9), 2.0)
     edges = cv2.Canny(mask, 40, 120)
@@ -49,7 +67,11 @@ def detect_ball_circles(mask, width, height, diameter_m, horizontal_fov=1.047, m
                 source="hough_arc",
                 support_mask=edge_support,
             )
-            if candidate is not None and candidate["visible_fraction"] >= 0.38:
+            if (
+                candidate is not None
+                and candidate["visible_fraction"] >= 0.38
+                and candidate["estimated_range_m"] <= max_range_m
+            ):
                 candidates.append(candidate)
 
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -79,7 +101,7 @@ def detect_ball_circles(mask, width, height, diameter_m, horizontal_fov=1.047, m
             radius,
             source="contour_circle",
         )
-        if candidate is not None:
+        if candidate is not None and candidate["estimated_range_m"] <= max_range_m:
             candidate["visible_fraction"] = 1.0
             candidate["confidence"] = min(1.0, max(0.0, circularity))
             if not _duplicates_circle(candidate, candidates):
@@ -152,11 +174,15 @@ class AsvVision(Node):
         self.declare_parameter("camera_horizontal_fov", 1.047)
         self.declare_parameter("red_green_ball_diameter_m", 0.70)
         self.declare_parameter("blue_ball_diameter_m", 0.60)
+        self.declare_parameter("max_ball_range_m", 5.0)
         self.min_blob_area = float(self.get_parameter("min_blob_area").value)
         self.publish_period = 1.0 / float(self.get_parameter("publish_rate_limit").value)
         self.camera_horizontal_fov = float(self.get_parameter("camera_horizontal_fov").value)
         self.red_green_ball_diameter_m = float(self.get_parameter("red_green_ball_diameter_m").value)
         self.blue_ball_diameter_m = float(self.get_parameter("blue_ball_diameter_m").value)
+        self.max_ball_range_m = float(self.get_parameter("max_ball_range_m").value)
+        if self.max_ball_range_m <= 0.0:
+            raise ValueError("Parameter max_ball_range_m harus lebih besar dari 0")
         self.last_publish_time = 0.0
 
         self.detection_pub = self.create_publisher(String, "/asv/vision/detections", 10)
@@ -247,6 +273,7 @@ class AsvVision(Node):
             ball_diameter_m,
             horizontal_fov=self.camera_horizontal_fov,
             min_blob_area=self.min_blob_area,
+            max_range_m=self.max_ball_range_m,
         )
 
     def publish_status(self, status):

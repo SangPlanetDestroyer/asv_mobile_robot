@@ -107,7 +107,7 @@ class GateCheckpointTrackerTests(unittest.TestCase):
         self.assertNotIn("ground_truth_visible", snapshot)
         self.assertNotIn("classification_counts", snapshot)
 
-    def test_search_keeps_scanning_until_matching_pair_is_centered(self):
+    def test_off_center_pair_on_wrong_sides_stays_in_order_correction(self):
         off_center_heading = self.heading + 0.3
         self.tracker.update(
             gate_detections(self.position, off_center_heading),
@@ -116,9 +116,10 @@ class GateCheckpointTrackerTests(unittest.TestCase):
         )
 
         self.assertEqual(self.tracker.state, GateState.SEARCH)
+        self.assertTrue(self.tracker.pair_order_correction)
         self.assertEqual(
             self.tracker.last_event,
-            "expected_pair_found_off_center_continue_scan",
+            "pair_order_inverted_turn_opposite",
         )
 
         self.tracker.update(
@@ -128,6 +129,7 @@ class GateCheckpointTrackerTests(unittest.TestCase):
         )
 
         self.assertEqual(self.tracker.state, GateState.DRIVE)
+        self.assertFalse(self.tracker.pair_order_correction)
         self.assertEqual(self.tracker.last_event, "expected_pair_centered_drive")
 
     def test_nearest_pair_is_selected_instead_of_matching_a_farther_pair(self):
@@ -161,22 +163,33 @@ class GateCheckpointTrackerTests(unittest.TestCase):
 
         self.assertEqual(self.tracker.state, GateState.SEARCH)
         self.assertIsNone(self.tracker.last_observed_pair)
+        self.assertTrue(self.tracker.partial_pair_blocked)
+        self.assertTrue(self.tracker.partial_pair_blocked)
 
-    def test_missing_ball_is_inferred_from_expected_gate(self):
+    def test_missing_ball_rejects_pair_until_both_colors_are_visible(self):
         colors = gate_detections(self.position, self.heading)
         colors["red"] = []
 
         self.tracker.update(colors, self.position, self.heading)
 
-        self.assertEqual(self.tracker.state, GateState.DRIVE)
-        self.assertEqual(self.tracker.last_observed_pair["inferred_color"], "red")
-        self.assertEqual(self.tracker.last_observed_pair["red"], TEST_GATE["red"])
-        self.assertLessEqual(
-            abs(self.tracker.last_observed_pair["bearing"]),
-            self.tracker.centered_bearing,
+        self.assertEqual(self.tracker.state, GateState.SEARCH)
+        self.assertIsNone(self.tracker.last_observed_pair)
+
+    def test_lost_color_in_drive_stops_pair_tracking(self):
+        self.tracker.update(
+            gate_detections(self.position, self.heading), self.position, self.heading
         )
-        self.assertIsNone(self.tracker.last_observed_pair["red_center_px"])
-        self.assertIsNotNone(self.tracker.last_observed_pair["green_center_px"])
+        self.assertEqual(self.tracker.state, GateState.DRIVE)
+
+        colors = gate_detections(self.position, self.heading)
+        colors["green"] = []
+        self.tracker.update(colors, self.position, self.heading)
+
+        self.assertEqual(self.tracker.state, GateState.DRIVE)
+        self.assertIsNone(self.tracker.last_observed_pair)
+        self.assertEqual(self.tracker.pass_confirm_count, 0)
+        self.assertEqual(self.tracker.last_event, "expected_pair_lost_stop")
+        self.assertTrue(self.tracker.partial_pair_blocked)
 
     def test_selected_nearest_pair_retains_camera_centers_for_gui_labels(self):
         self.tracker.update(
@@ -190,12 +203,39 @@ class GateCheckpointTrackerTests(unittest.TestCase):
         self.assertIsNotNone(observed["green_center_px"])
         self.assertEqual(len(observed["red_center_px"]), 2)
 
+    def test_inverted_detected_pair_keeps_searching_until_both_are_ordered(self):
+        detections = gate_detections(self.position, self.heading)
+        detections["red"][0]["x"] = abs(detections["red"][0]["x"])
+        detections["green"][0]["x"] = -abs(detections["green"][0]["x"])
+
+        self.tracker.update(detections, self.position, self.heading)
+
+        self.assertTrue(self.tracker.pair_order_correction)
+        self.assertEqual(self.tracker.state, GateState.SEARCH)
+        self.assertEqual(self.tracker.last_event, "pair_order_inverted_turn_opposite")
+
+        self.tracker.update(
+            {"red": detections["red"], "green": []},
+            self.position,
+            self.heading,
+        )
+        self.assertTrue(self.tracker.pair_order_correction)
+        self.assertEqual(self.tracker.state, GateState.SEARCH)
+
+        self.tracker.update(
+            gate_detections(self.position, self.heading),
+            self.position,
+            self.heading,
+        )
+        self.assertFalse(self.tracker.pair_order_correction)
+        self.assertEqual(self.tracker.state, GateState.DRIVE)
+
     def test_gate_crossed_outside_passage_is_marked_missed(self):
         self.align_and_approach()
         center_x, center_y = self.tracker.gate_center(TEST_GATE)
         position = (center_x + 1.0, center_y + 0.8)
-        for _ in range(2):
-            self.tracker.update(gate_detections(position, self.heading), position, self.heading)
+        self.tracker.pass_tracking = True
+        self.tracker._update_checkpoint(TEST_GATE, position)
 
         self.assertTrue(self.tracker.checkpoint_missed)
         self.assertEqual(self.tracker.state, GateState.DRIVE)
@@ -204,7 +244,7 @@ class GateCheckpointTrackerTests(unittest.TestCase):
     def test_only_search_and_drive_are_gate_control_states(self):
         self.assertEqual(set(GateState), {GateState.SEARCH, GateState.DRIVE})
 
-    def test_lost_pair_during_drive_keeps_gate_target(self):
+    def test_no_visible_balls_during_drive_keeps_world_pose_tracking(self):
         for _ in range(2):
             self.tracker.update(
                 gate_detections(self.position, self.heading), self.position, self.heading
@@ -218,7 +258,7 @@ class GateCheckpointTrackerTests(unittest.TestCase):
             "expected_pair_lost_continue_drive",
         )
 
-    def test_drive_continues_from_world_pose_when_pair_is_lost(self):
+    def test_no_visible_balls_in_drive_keeps_checkpoint_progress(self):
         for _ in range(3):
             self.tracker.update(
                 gate_detections(self.position, self.heading), self.position, self.heading

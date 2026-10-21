@@ -168,6 +168,10 @@ def gate_navigation_target(
     )
 
 
+def pair_order_correction_turn(scan_direction, scan_speed=0.25):
+    return -scan_speed if scan_direction > 0 else scan_speed
+
+
 def gate_search_turn(
     gate,
     heading,
@@ -355,9 +359,18 @@ class AsvMissionController(Node):
             return
 
         previous_gate_index = self.gate_tracker.gate_index
+        was_correcting_pair_order = self.gate_tracker.pair_order_correction
         checkpoint_event = self.gate_tracker.update(
             self.vision_detections, self.position, self.heading
         )
+        if (
+            not was_correcting_pair_order
+            and self.gate_tracker.pair_order_correction
+        ):
+            self.get_logger().warning(
+                "Urutan bola terbalik; memutar berlawanan arah sapuan hingga "
+                "bola merah terdeteksi di kiri dan hijau di kanan"
+            )
         if self.gate_tracker.gate_index > previous_gate_index:
             self.get_logger().info(
                 f"Checkpoint gate {self.gate_tracker.gate_index}/"
@@ -430,10 +443,14 @@ class AsvMissionController(Node):
                 pass_tracking=self.gate_tracker.pass_tracking,
             )
             if gate_state == GateState.SEARCH:
-                if self.distance_to(target) < self.gate_staging_tolerance:
+                if self.gate_tracker.partial_pair_blocked:
+                    self.face_gate_direction(gate)
+                elif self.distance_to(target) < self.gate_staging_tolerance:
                     self.face_gate_direction(gate)
                 else:
                     self.follow_target(target)
+            elif self.gate_tracker.partial_pair_blocked:
+                self.publish_stop()
             elif target is not None:
                 self.follow_target(target)
             else:
@@ -477,6 +494,15 @@ class AsvMissionController(Node):
             self.search_scanning = False
             self.search_scan_offset = 0.0
             self.search_scan_last_heading = None
+        if self.gate_tracker.pair_order_correction:
+            command = Twist()
+            command.angular.z = pair_order_correction_turn(
+                self.search_scan_direction
+            )
+            self.cmd_pub.publish(command)
+            self.search_scan_last_heading = self.heading
+            self.search_scanning = True
+            return
         heading_delta = (
             0.0
             if self.search_scan_last_heading is None

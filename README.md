@@ -90,15 +90,16 @@ diikat ke pose spawn Gazebo untuk memperkirakan posisi world robot. Deteksi
 pasangan yang sesuai menghentikan sapuan saat titik tengahnya berada di tengah
 kamera, lalu masuk ke state `DRIVE`. Hanya ada dua mode kontrol gate:
 `SEARCH` (menuju staging dan menyapu) dan `DRIVE` (menuju gate dan melintasinya).
-Checkpoint tetap dihitung secara terpisah saat robot melintasi garis gate di
+checkpoint tetap dihitung secara terpisah saat robot melintasi garis gate di
 dalam koridor yang ditentukan. Jika garis terlintasi di luar koridor, controller
-berhenti. Jika
-bola hilang setelah pasangan gate terkunci, controller tetap menuju target gate
-berdasarkan koordinat world dan tidak kembali ke staging di belakang robot.
+berhenti. Jika hanya satu warna terlihat atau pasangan tidak cocok setelah gate
+terkunci, controller tidak maju dan mencari ulang pasangan. Jika kedua bola
+sama-sama keluar dari frame setelah gate dilewati, controller dapat
+menuntaskan lintasan berdasarkan pose world.
 Saat memilih bola, controller mengutamakan pasangan terdekat yang ukuran
 lingkaran pikselnya serasi dan cocok dengan gate aktif; bola yang lebih jauh
-tidak dipakai jika pasangan terdekat tidak cocok. Jika satu warna tidak
-terdeteksi, posisi bolanya diperkirakan dari koordinat gate aktif di world.
+tidak dipakai jika pasangan terdekat tidak cocok. Satu warna saja tidak pernah
+dianggap sebagai pasangan gate.
 Pergerakan saat ini dikendalikan oleh state FSM gate saja; sesudah semua gate
 selesai robot berhenti, tanpa melanjutkan waypoint rute atau tugas imaging.
 
@@ -108,6 +109,16 @@ Dashboard kamera menampilkan garis vertikal kuning di tengah frame sebagai
 acuan sumbu target, jalur menuju midpoint gate, dan label `DETECTED BALL` untuk
 bola dari pasangan terdekat yang dipilih controller. Bola merah di sisi kiri
 dan hijau di sisi kanan ditampilkan dengan midpoint beserta koordinatnya.
+Deteksi bola dibatasi ke estimasi jarak maksimal 5 m (`max_ball_range_m`);
+estimasi ini berasal dari diameter bola dalam piksel dan diameter fisik yang
+dikonfigurasi, bukan dari sensor depth.
+Saat pasangan gate terdeteksi tetapi hijau berada di kiri garis tengah atau
+merah di kanan, controller tetap di `SEARCH` dan berputar berlawanan arah
+sapuan sampai kedua bola terdeteksi pada sisi yang benar.
+Gerak menuju gate hanya dimulai setelah pasangan merah dan hijau sama-sama
+terdeteksi serta cocok. Jika hanya satu warna terlihat, robot mencari ulang
+pasangan dan tidak maju; posisi bola yang hilang tidak diperkirakan dari
+koordinat gate.
 Status misi dan checkpoint juga tersedia di `/asv/monitoring` melalui
 `gate_state`, `gate_index`, dan `gate_event`; jumlah target default adalah 10
 pasangan.

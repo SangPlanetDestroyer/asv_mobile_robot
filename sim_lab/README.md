@@ -52,8 +52,8 @@ Hasil ada di `sim_lab/runs/<nama>/` (tidak di-commit):
 ## Live view (stream video)
 
 ```bash
-make lab-stream                      # simulasi, stream di http://<server>:8081/
-make lab-stream PORT=8090 DURATION=300 ARGS="--params route_guidance=true"
+make lab-stream                      # seluruh misi (route_guidance=true), stream di http://<server>:8081/
+make lab-stream PORT=8090 DURATION=300 ARGS="--field right"
 STREAM_BIND=127.0.0.1 make lab-stream   # hanya lokal, akses lewat port forwarding VS Code
 docker rm -f asv_lab_live            # hentikan lebih awal
 ```

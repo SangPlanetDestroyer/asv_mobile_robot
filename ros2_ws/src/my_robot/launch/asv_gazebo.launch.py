@@ -148,6 +148,38 @@ def generate_launch_description():
 
     vision_node = OpaqueFunction(function=vision_action)
 
+    rviz = LaunchConfiguration("rviz")
+    rviz_config = package_share / "rviz" / "asv.rviz"
+
+    def rviz_action(context):
+        """rviz:=true starts the RViz publisher node and RViz with the saved configuration."""
+        if rviz.perform(context) != "true":
+            return []
+        spawn_pose = [
+            float(spawn_x.perform(context)),
+            float(spawn_y.perform(context)),
+            float(spawn_yaw.perform(context)),
+        ]
+        return [
+            Node(
+                package=package_name,
+                executable="asv_rviz_publisher",
+                name="asv_rviz_publisher",
+                output="screen",
+                parameters=[{"use_sim_time": True, "spawn_pose": spawn_pose}],
+            ),
+            Node(
+                package="rviz2",
+                executable="rviz2",
+                name="rviz2",
+                output="log",
+                arguments=["-d", str(rviz_config)],
+                parameters=[{"use_sim_time": True}],
+            ),
+        ]
+
+    rviz_nodes = OpaqueFunction(function=rviz_action)
+
     bridges = [
         ("clock_bridge", "/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock"),
         ("cmd_vel_bridge", "/cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist"),
@@ -192,6 +224,7 @@ def generate_launch_description():
             DeclareLaunchArgument("spawn_x", default_value="-4.47"),
             DeclareLaunchArgument("spawn_y", default_value="-11.0"),
             DeclareLaunchArgument("spawn_yaw", default_value="1.5708"),
+            DeclareLaunchArgument("rviz", default_value="false"),
             DeclareLaunchArgument("controller_params", default_value=""),
             DeclareLaunchArgument("vision_params", default_value=""),
             DeclareLaunchArgument("enable_mission_controller", default_value="true"),
@@ -205,6 +238,7 @@ def generate_launch_description():
             *bridge_nodes,
             vision_node,
             mission_controller,
+            rviz_nodes,
             motion_test,
             motion_test_gui,
         ]

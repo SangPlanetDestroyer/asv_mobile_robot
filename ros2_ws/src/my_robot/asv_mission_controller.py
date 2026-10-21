@@ -5,8 +5,8 @@ import json
 from enum import Enum
 
 import rclpy
-from geometry_msgs.msg import Twist
-from nav_msgs.msg import Odometry
+from geometry_msgs.msg import PoseStamped, Twist
+from nav_msgs.msg import Odometry, Path
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
@@ -28,6 +28,7 @@ from asv_mission_plan import (
     face_command,
     heading_hold_command,
     pick_box,
+    yaw_to_quaternion,
 )
 from asv_pair_follower import PairFollower, gate_guidance, gate_path, polyline_carrot
 from asv_dead_reckoning import ImuDeadReckoner
@@ -385,6 +386,11 @@ class AsvMissionController(Node):
         self.create_subscription(String, "/asv/vision/detections", self.vision_callback, 10)
         self.create_subscription(String, "/asv/imaging/photo", self.photo_callback, 10)
         self.capture_pub = self.create_publisher(String, "/asv/imaging/capture", 10)
+        # For RViz: where the controller thinks the robot is, and the path it is following.
+        self.pose_pub = self.create_publisher(PoseStamped, "/asv/pose_estimate", 10)
+        self.plan_pub = self.create_publisher(Path, "/asv/plan_path", 1)
+        self.plan_points = []
+        self.plan_tick = 0
         self.timer = self.create_timer(0.05, self.control_callback)
 
         self.get_logger().info(
@@ -529,6 +535,7 @@ class AsvMissionController(Node):
         else:
             self.run_state(current_time)
 
+        self.publish_visualization()
         self.publish_monitoring(current_time)
 
     def _sensor_stale(self, current_time):
@@ -542,6 +549,7 @@ class AsvMissionController(Node):
         )
 
     def run_state(self, current_time):
+        self.plan_points = []  # the branches below set it while they follow a path
         if self.state == MissionState.WAIT_FOR_SENSORS:
             self.set_state(MissionState.FOLLOW_ROUTE, current_time)
 
@@ -583,6 +591,8 @@ class AsvMissionController(Node):
             ),
         )
         self._log_follow_mode_change()
+        if self.pair_follower.mode.value == "TRACK":
+            self.plan_points = []  # following the visible pair, not a planned path
         if (
             getattr(self, "route_guidance", False)
             and self.route_next >= len(self.route)
@@ -604,6 +614,37 @@ class AsvMissionController(Node):
         command.angular.z = angular_speed
         self.cmd_pub.publish(command)
 
+    def publish_visualization(self):
+        """Pose estimate every tick, the followed path at 5 Hz (both in the field frame)."""
+        if self.position is None:
+            return
+        stamp = self.get_clock().now().to_msg()
+        pose = PoseStamped()
+        pose.header.frame_id = "field"
+        pose.header.stamp = stamp
+        pose.pose.position.x, pose.pose.position.y = self.position
+        (
+            pose.pose.orientation.x,
+            pose.pose.orientation.y,
+            pose.pose.orientation.z,
+            pose.pose.orientation.w,
+        ) = yaw_to_quaternion(self.heading)
+        self.pose_pub.publish(pose)
+
+        self.plan_tick += 1
+        if self.plan_tick % 4:
+            return
+        path = Path()
+        path.header.frame_id = "field"
+        path.header.stamp = stamp
+        for x, y in self.plan_points:
+            point = PoseStamped()
+            point.header = path.header
+            point.pose.position.x, point.pose.position.y, point.pose.position.z = x, y, 0.05
+            point.pose.orientation.w = 1.0
+            path.poses.append(point)
+        self.plan_pub.publish(path)
+
     def _route_guide(self):
         """Opt-in hint for the search mode: where the next gate is, from the course map.
 
@@ -615,6 +656,9 @@ class AsvMissionController(Node):
         self._update_route_progress()
         if self.route_next >= len(self.route):
             return None
+        self.plan_points = gate_path(
+            self.route[self.route_next], self.position, self.route_approach_distance
+        )
         return gate_guidance(
             self.route[self.route_next],
             self.position,
@@ -794,6 +838,7 @@ class AsvMissionController(Node):
                     DOCK["gate"], self.position, self.heading, DOCK_APPROACH_DISTANCE
                 )
                 path = gate_path(DOCK["gate"], self.position, DOCK_APPROACH_DISTANCE)
+                self.plan_points = path
                 self.drive_to_carrot(polyline_carrot(path, 1.8), final=DOCK["entry"])
                 return
             self.dock_step = "align"
@@ -836,6 +881,7 @@ class AsvMissionController(Node):
             angular = heading_hold_command(self.dock_heading_ref, self.heading)
         else:
             angular = dock_line_command(self.position[1], self.heading, DOCK["line_y"])
+        self.plan_points = [self.position, (self.dock_stop_x, DOCK["line_y"])]
         speed = 0.3 if self.position[0] < self.dock_stop_x - 0.8 else 0.2
         pushed_in = self.position[0] >= self.dock_stop_x
         blocked = self.dock_stall.update(current_time, self.position, speed > 0.0)
@@ -866,6 +912,7 @@ class AsvMissionController(Node):
             dropped += 1
         if self.distance_to(waypoints[-1]) <= final_radius:
             return True, dropped
+        self.plan_points = [self.position, *waypoints]
         carrot = polyline_carrot([self.position, *waypoints], lookahead)
         self.drive_to_carrot(carrot, final=waypoints[-1])
         return False, dropped

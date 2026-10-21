@@ -78,20 +78,43 @@ Topic kamera yang tersedia adalah `/camera/image_raw` dan
 Eksperimen reinforcement learning dipisahkan di `reinforcement-learning/`.
 
 Kontrol gerak aktif menggunakan pasangan bola merah-hijau dari kamera secara
-langsung; daftar waypoint dan gate G01-G10 tidak menentukan target gerak.
-Controller memilih pasangan visual terdekat yang lolos pemeriksaan geometri:
-kedua warna harus terlihat, perbedaan jarak maksimal 1,0 m, posisi vertikal
-serasi, lebar pasangan mencukupi, dan rasio diameter bola tidak lebih dari 1,5.
-Controller membandingkan bearing bola merah dan hijau terhadap garis vertikal
-tengah kamera. Selisih keseimbangan kedua bearing memberi koreksi arah agar
-pasangan terlihat simetris pada garis tersebut; robot tidak bergerak menuju
-waypoint midpoint. Robot maju dengan kecepatan jelajah 0,55 m/s dan controller
-fuzzy mengatur `angular.z`. Hysteresis memakai batas masuk 0,04 rad dan batas
-keluar 0,08 rad untuk mengurangi koreksi bolak-balik akibat noise.
-Differential-drive Gazebo menerjemahkan perintah ini menjadi perbedaan putaran
-roda kiri dan kanan. Jika pasangan valid tidak terlihat, robot langsung
-berhenti dan menunggu deteksi valid kembali. Odometer stale, timeout misi, dan
-pelanggaran geofence tetap memicu `FAIL_SAFE`.
+langsung (`asv_pair_follower.py`); daftar waypoint dan gate G01-G10 tidak
+menentukan target gerak. Pasangan yang valid harus lolos pemeriksaan geometri
+(perbedaan jarak maksimal 1,0 m, posisi vertikal serasi, lebar mencukupi, rasio
+diameter bola maksimal 1,5) dan bola merah harus berada di kiri bola hijau;
+pasangan terbalik tidak pernah dilewati. Pasangan yang sedang diikuti
+dipertahankan antar-frame, sehingga pasangan lain yang sedikit lebih dekat
+tidak langsung merebut target.
+
+Hukum kontrol memakai posisi bola di kerangka kamera: lateral = jarak * tan
+(bearing), maju = jarak. Titik tengah dan normal bidang gate dihitung dari
+kedua bola, lalu robot mengarah ke titik di garis tengah gate sedikit sebelum
+titik tengah (`carrot`, 20% jarak). Error arah difilter low-pass, dikurangi
+deadband lembut 0,02 rad, dan dikalikan gain 1,6 sehingga `angular.z`
+kontinu tanpa lompatan. Kecepatan maju turun sampai 35% saat error besar,
+tetapi tidak pernah berhenti selama pasangan terlihat.
+
+Saat pasangan hilang robot tidak langsung berhenti:
+
+- `COAST`: bila pasangan hilang pada jarak <= 2,4 m (`pair_pass_range`), robot
+  lurus sejauh jarak terakhir + 0,6 m (`pair_exit_clearance`) agar benar-benar
+  melewati gate, karena kedua bola keluar dari FOV sekitar 1,5 m sebelum gate.
+  Bila hilang lebih jauh (dropout deteksi), robot lurus 0,6 detik saja.
+- `SEARCH`: tanpa pasangan, robot maju 1,5 m, lalu menyapu di tempat
+  (kiri, kanan, tengah; arah pertama `search_turn_direction`, default kiri
+  karena lintasan berputar berlawanan arah jarum jam), dan mengulang.
+  Setelah melewati gate, sapuan dimulai lebih dulu sebelum maju.
+
+Data deteksi yang lebih tua dari 0,6 detik dianggap hilang. Odometer stale,
+timeout misi, dan pelanggaran geofence tetap memicu `FAIL_SAFE`. Mode dan
+error kontrol tersedia di `/asv/monitoring` sebagai `follow_mode` dan
+`pair_error`. Parameter yang dapat diatur: `pair_steering_gain`,
+`pair_pass_range`, `pair_exit_clearance`, `search_turn_direction`,
+`cruise_speed`, dan `max_angular_speed`.
+
+Batasan: jarak antar-segmen lintasan (G03 ke G04 dan G07 ke G08, sekitar
+9-10 m) melebihi batas deteksi 5 m, sehingga `SEARCH` murni visual belum
+menjembatani tikungan tersebut.
 
 Gate tracker masih memperbarui data diagnostik berdasarkan urutan gate kiri,
 tetapi state `SEARCH`/`DRIVE`, waypoint, dan checkpoint-nya tidak lagi

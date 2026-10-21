@@ -8,13 +8,11 @@ from asv_mission_controller import (
     AsvMissionController,
     MissionState,
     compute_drive_command,
-    fuzzy_pair_centering_command,
     gate_navigation_target,
     gate_search_turn,
     normalize_angle,
     normalize_angle_prefer_left,
     pair_order_correction_turn,
-    pair_centerline_error,
     unmatched_color_search_turn,
 )
 
@@ -64,67 +62,7 @@ class DriveCommandTests(unittest.TestCase):
 
         self.assertEqual(angular_speed, self.parameters["max_angular_speed"])
 
-    def test_fuzzy_pair_centering_turns_toward_camera_centerline(self):
-        right_turn, _ = fuzzy_pair_centering_command(
-            0.2, False, self.parameters["max_angular_speed"]
-        )
-        left_turn, _ = fuzzy_pair_centering_command(
-            -0.2, False, self.parameters["max_angular_speed"]
-        )
-
-        self.assertLess(right_turn, 0.0)
-        self.assertGreater(left_turn, 0.0)
-
-    def test_fuzzy_output_increases_with_offset_and_is_capped(self):
-        small_turn, _ = fuzzy_pair_centering_command(
-            -0.12, False, self.parameters["max_angular_speed"]
-        )
-        larger_turn, _ = fuzzy_pair_centering_command(
-            -0.6, False, self.parameters["max_angular_speed"]
-        )
-        capped_turn, _ = fuzzy_pair_centering_command(
-            -1.2, False, 0.5
-        )
-
-        self.assertGreater(abs(larger_turn), abs(small_turn))
-        self.assertEqual(capped_turn, 0.5)
-
-    def test_pair_centering_hysteresis_uses_separate_enter_and_exit_thresholds(self):
-        angular_speed, is_centered = fuzzy_pair_centering_command(
-            0.03, False, self.parameters["max_angular_speed"]
-        )
-        self.assertEqual(angular_speed, 0.0)
-        self.assertTrue(is_centered)
-
-        angular_speed, is_centered = fuzzy_pair_centering_command(
-            0.06, is_centered, self.parameters["max_angular_speed"]
-        )
-        self.assertEqual(angular_speed, 0.0)
-        self.assertTrue(is_centered)
-
-        angular_speed, is_centered = fuzzy_pair_centering_command(
-            0.09, is_centered, self.parameters["max_angular_speed"]
-        )
-        self.assertLess(angular_speed, 0.0)
-        self.assertFalse(is_centered)
-
-    def test_centering_reenters_deadband_at_inner_threshold(self):
-        angular_speed, is_centered = fuzzy_pair_centering_command(
-            0.03, False, self.parameters["max_angular_speed"]
-        )
-        self.assertEqual(angular_speed, 0.0)
-
-        angular_speed, is_centered = fuzzy_pair_centering_command(
-            0.04, is_centered, self.parameters["max_angular_speed"]
-        )
-        self.assertEqual(angular_speed, 0.0)
-        self.assertTrue(is_centered)
-
-    def test_pair_centerline_error_balances_red_and_green_against_camera_line(self):
-        self.assertAlmostEqual(pair_centerline_error(-0.15, 0.25), 0.05)
-        self.assertAlmostEqual(pair_centerline_error(-0.2, 0.2), 0.0)
-
-    def test_missing_visual_pair_publishes_stop(self):
+    def test_missing_visual_pair_delegates_to_follower_instead_of_stopping(self):
         controller = AsvMissionController.__new__(AsvMissionController)
         controller.state = MissionState.FOLLOW_ROUTE
         controller.gate_tracker = SimpleNamespace(
@@ -133,20 +71,8 @@ class DriveCommandTests(unittest.TestCase):
         controller.vision_detections = {}
         controller.position = (0.0, 0.0)
         controller.heading = 0.0
-        controller._vision_is_fresh = Mock(return_value=True)
-        controller.pair_centering_is_centered = True
-        controller.publish_stop = Mock()
-
-        controller.run_state(1.0)
-
-        controller.publish_stop.assert_called_once_with()
-        self.assertFalse(controller.pair_centering_is_centered)
-
-    def test_visual_pair_control_moves_forward_and_centers_with_angular_velocity(self):
-        controller = AsvMissionController.__new__(AsvMissionController)
-        controller.pair_centering_is_centered = False
-        controller.max_angular_speed = 1.2
-        controller.cruise_speed = 0.55
+        controller.last_vision_time = 0.9
+        controller.pair_follower = SimpleNamespace(update=Mock(return_value=(0.3, 0.0)))
         controller.cmd_pub = Mock()
         command = SimpleNamespace(
             linear=SimpleNamespace(x=0.0),
@@ -154,11 +80,46 @@ class DriveCommandTests(unittest.TestCase):
         )
 
         with patch("asv_mission_controller.Twist", return_value=command):
-            controller.follow_visual_pair({"red_bearing": -0.1, "green_bearing": 0.3})
+            controller.run_state(1.0)
 
+        controller.pair_follower.update.assert_called_once_with(1.0, [], 0.9)
+        self.assertEqual(command.linear.x, 0.3)
+
+    def test_visual_pair_control_waits_for_first_vision_message(self):
+        controller = AsvMissionController.__new__(AsvMissionController)
+        controller.last_vision_time = None
+        controller.publish_stop = Mock()
+
+        controller.follow_visual_pair(1.0)
+
+        controller.publish_stop.assert_called_once_with()
+
+    def test_visual_pair_control_publishes_follower_command(self):
+        pairs = [{"range": 2.0}]
+        controller = AsvMissionController.__new__(AsvMissionController)
+        controller.gate_tracker = SimpleNamespace(
+            candidate_pairs=Mock(return_value=pairs)
+        )
+        controller.vision_detections = {"red": [], "green": []}
+        controller.position = (0.0, 0.0)
+        controller.heading = 0.0
+        controller.last_vision_time = 0.95
+        controller.pair_follower = SimpleNamespace(
+            update=Mock(return_value=(0.5, -0.2))
+        )
+        controller.cmd_pub = Mock()
+        command = SimpleNamespace(
+            linear=SimpleNamespace(x=0.0),
+            angular=SimpleNamespace(z=0.0),
+        )
+
+        with patch("asv_mission_controller.Twist", return_value=command):
+            controller.follow_visual_pair(1.0)
+
+        controller.pair_follower.update.assert_called_once_with(1.0, pairs, 0.95)
         controller.cmd_pub.publish.assert_called_once_with(command)
-        self.assertEqual(command.linear.x, 0.55)
-        self.assertLess(command.angular.z, 0.0)
+        self.assertEqual(command.linear.x, 0.5)
+        self.assertEqual(command.angular.z, -0.2)
 
     def test_reverse_heading_tie_always_prefers_left(self):
         self.assertEqual(normalize_angle_prefer_left(math.pi - 0.04), math.pi)

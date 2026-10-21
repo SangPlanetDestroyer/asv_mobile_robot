@@ -114,6 +114,8 @@ class GateCheckpointTracker:
         self.checkpoint_missed = False
         self.last_event = "waiting_for_gate"
         self.last_observed_pair = None
+        self.pair_order_correction = False
+        self.partial_pair_blocked = False
 
     @property
     def current_gate(self):
@@ -142,8 +144,15 @@ class GateCheckpointTracker:
         candidates = self._candidate_pairs(colors, position, heading)
         observed_pair = self._match_expected_gate(candidates, gate)
         self.last_observed_pair = observed_pair
+        self.partial_pair_blocked = (
+            observed_pair is None and self._has_visible_ball(colors)
+        )
 
         if self.state == GateState.DRIVE:
+            if self.partial_pair_blocked:
+                self.pass_confirm_count = 0
+                self.last_event = "expected_pair_lost_stop"
+                return None
             previous_gate_index = self.gate_index
             if math.dist(position, self.gate_center(gate)) <= self.near_range:
                 self.pass_tracking = True
@@ -152,6 +161,17 @@ class GateCheckpointTracker:
                 checkpoint_event = self._update_checkpoint(gate, position)
             if self.gate_index != previous_gate_index or self.checkpoint_missed:
                 return checkpoint_event
+
+        if self.state == GateState.SEARCH:
+            if observed_pair is not None and self._pair_order_is_inverted(observed_pair):
+                self.pair_order_correction = True
+                self.last_event = "pair_order_inverted_turn_opposite"
+                return None
+            if self.pair_order_correction:
+                if not self._pair_order_is_correct(observed_pair):
+                    self.last_event = "correcting_pair_order_waiting_for_two_balls"
+                    return None
+                self.pair_order_correction = False
 
         if observed_pair is None:
             if self.state == GateState.SEARCH:
@@ -171,6 +191,37 @@ class GateCheckpointTracker:
         if self.pass_tracking:
             self.last_event = "confirming_gate_line_crossing"
         return None
+
+    @staticmethod
+    def _pair_order_is_inverted(pair):
+        red_x = pair.get("red_x")
+        green_x = pair.get("green_x")
+        return (
+            red_x is not None
+            and green_x is not None
+            and (red_x > 0.0 or green_x < 0.0)
+        )
+
+    @staticmethod
+    def _pair_order_is_correct(pair):
+        if pair is None:
+            return False
+        red_x = pair.get("red_x")
+        green_x = pair.get("green_x")
+        return (
+            pair.get("inferred_color") is None
+            and red_x is not None
+            and green_x is not None
+            and red_x < 0.0
+            and green_x > 0.0
+        )
+
+    @classmethod
+    def _has_visible_ball(cls, colors):
+        return isinstance(colors, dict) and bool(
+            cls._valid_detections(colors.get("red", []))
+            or cls._valid_detections(colors.get("green", []))
+        )
 
     def _update_checkpoint(self, gate, position):
         center = self.gate_center(gate)
@@ -213,32 +264,8 @@ class GateCheckpointTracker:
         reds = self._valid_detections(colors.get("red", []))
         greens = self._valid_detections(colors.get("green", []))
         gate = self.current_gate
-        if gate is None or (not reds and not greens):
+        if gate is None or not reds or not greens:
             return []
-        if not reds or not greens:
-            visible_color = "red" if reds else "green"
-            detections = reds or greens
-            nearest = min(detections, key=lambda item: item["range"])
-            visible_world = self._project_detection(nearest, position, heading)
-            if math.dist(visible_world, gate[visible_color]) > self.ball_match_tolerance:
-                return []
-            inferred_color = "green" if visible_color == "red" else "red"
-            center = self.gate_center(gate)
-            center_bearing = self._bearing_to_target(center, position, heading)
-            pair = {
-                "red": visible_world if visible_color == "red" else gate["red"],
-                "green": visible_world if visible_color == "green" else gate["green"],
-                "bearing": center_bearing,
-                "range": nearest["range"],
-                "inferred_color": inferred_color,
-                "red_center_px": nearest.get("center_px")
-                if visible_color == "red"
-                else None,
-                "green_center_px": nearest.get("center_px")
-                if visible_color == "green"
-                else None,
-            }
-            return [pair]
 
         candidates = []
         for red in reds:
@@ -264,6 +291,8 @@ class GateCheckpointTracker:
                         "bearing": (red["bearing"] + green["bearing"]) / 2.0,
                         "range": (red["range"] + green["range"]) / 2.0,
                         "inferred_color": None,
+                        "red_x": red["x"],
+                        "green_x": green["x"],
                         "red_center_px": red.get("center_px"),
                         "green_center_px": green.get("center_px"),
                     }
@@ -325,6 +354,8 @@ class GateCheckpointTracker:
             "robot_position": None if position is None else list(position),
             "robot_heading": heading,
             "observed_pair": self.last_observed_pair,
+            "pair_order_correction": self.pair_order_correction,
+            "partial_pair_blocked": self.partial_pair_blocked,
         }
 
     @staticmethod

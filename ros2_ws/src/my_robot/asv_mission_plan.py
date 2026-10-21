@@ -14,12 +14,14 @@ import math
 # box (photo facing north), then above the green box (photo facing south), then along the bottom.
 IMAGING_TARGETS = (
     {
+        "id": "G11",
         "label": "underwater_blue",
         "color": "blue",
         "box": (-24.85, -8.78),
         "waypoints": ((-27.50, -7.50), (-26.80, -10.40), (-24.85, -11.00)),
     },
     {
+        "id": "G12",
         "label": "surface_green",
         "color": "green",
         "box": (-22.05, -12.08),
@@ -28,17 +30,57 @@ IMAGING_TARGETS = (
 )
 
 DOCK = {
+    "id": "G13",
     # Entry point on the dock line, 4 m before the balls, facing the dock (east).
     "waypoints": ((-9.50, -12.75),),
     "heading": 0.0,
     "line_y": -12.75,  # the middle ball
     "balls": ((-5.34, -11.95), (-5.34, -12.75), (-5.34, -13.70)),
     "ball_radius": 0.30,
-    # base_link x at which the robot has pushed into the balls. The balls are spheres centered
-    # 0.31 m up, so at robot height their reach is only ~0.15 m: contact is at about 0.23 m from
-    # the ball center, measured in simulation (closest approach 0.23-0.28 m).
-    "touch_x": -5.58,
+    # The robot stops this far (m) in front of the balls: from the widest point of the ball to
+    # the front of the robot (the camera is at the front). The balls are spheres centered 0.31 m
+    # up, so touching them at robot height happens at base_link x of about -5.57.
+    "stop_gap": 0.20,
+    "front_offset": 0.08,  # base_link origin to the front of the robot
 }
+
+
+def mission_points():
+    """G11-G13 as checkpoints, in the order the robot visits them.
+
+    G11 and G12 are the stop-and-turn points in front of the blue and green box: the robot stops
+    there, turns to face the box and photographs it. G13 is the final position, pushed into the
+    middle blue ball at the dock.
+    """
+    points = []
+    for target in IMAGING_TARGETS:
+        stop = target["waypoints"][-1]
+        points.append(
+            {
+                "id": target["id"],
+                "kind": "stop_and_turn",
+                "label": target["label"],
+                "position": stop,
+                "heading": math.atan2(target["box"][1] - stop[1], target["box"][0] - stop[0]),
+            }
+        )
+    points.append(
+        {
+            "id": DOCK["id"],
+            "kind": "final",
+            "label": "dock",
+            "position": (dock_stop_x(), DOCK["line_y"]),
+            "heading": DOCK["heading"],
+        }
+    )
+    return points
+
+
+def dock_stop_x(stop_gap=None):
+    """base_link x of G13: `stop_gap` meters before the widest point of the middle ball."""
+    gap = DOCK["stop_gap"] if stop_gap is None else stop_gap
+    ball_x = DOCK["balls"][1][0]
+    return ball_x - DOCK["ball_radius"] - DOCK["front_offset"] - gap
 
 
 def wrap(angle):
@@ -125,8 +167,3 @@ class StallDetector:
 def docking_command(bearing, cruise=0.30, gain=1.6, max_turn=0.5):
     """(linear, angular) for the straight run at the balls (bearing positive = right)."""
     return cruise, clamp(-gain * bearing, -max_turn, max_turn)
-
-
-def docking_coast_distance(last_range, ball_radius=0.30, margin=0.03):
-    """How far to keep driving after the balls are too close to detect, to touch them."""
-    return max(last_range - ball_radius + margin, 0.0)

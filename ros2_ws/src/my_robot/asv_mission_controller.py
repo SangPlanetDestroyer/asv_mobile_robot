@@ -22,6 +22,7 @@ from asv_mission_plan import (
     StallDetector,
     dock_line_command,
     docking_aim,
+    dock_stop_x,
     docking_command,
     face_command,
     pick_box,
@@ -260,6 +261,7 @@ class AsvMissionController(Node):
         self.declare_parameter("route_guidance", False)
         self.declare_parameter("use_imu_heading", False)
         self.declare_parameter("imaging_mission", True)
+        self.declare_parameter("dock_stop_gap", 0.20)
         self.declare_parameter("photo_settle_time", 0.8)
         self.declare_parameter("photo_timeout", 4.0)
         self.declare_parameter("imaging_center_timeout", 8.0)
@@ -344,6 +346,7 @@ class AsvMissionController(Node):
         self.imaging_mission = self.route_guidance and bool(
             self.get_parameter("imaging_mission").value
         )
+        self.dock_stop_x = dock_stop_x(self.get_parameter("dock_stop_gap").value)
         self.photo_settle_time = self.get_parameter("photo_settle_time").value
         self.photo_timeout = self.get_parameter("photo_timeout").value
         self.imaging_center_timeout = self.get_parameter("imaging_center_timeout").value
@@ -644,9 +647,10 @@ class AsvMissionController(Node):
         if not getattr(self, "mission_active", False):
             return "route"
         if self.state == MissionState.DOCKING:
-            return f"docking:{self.dock_step}"
+            return f"{DOCK['id']}:{self.dock_step}"
         if self.state in (MissionState.UNDERWATER_IMAGING, MissionState.SURFACE_IMAGING):
-            return f"{IMAGING_TARGETS[self.imaging_index]['color']}:{self.imaging_step}"
+            target = IMAGING_TARGETS[self.imaging_index]
+            return f"{target['id']}:{self.imaging_step}"
         return "done"
 
     def _log_follow_mode_change(self):
@@ -704,6 +708,9 @@ class AsvMissionController(Node):
                 self.follow_target(waypoint)
                 return
             if last:
+                self.get_logger().info(
+                    f"{target['id']}: berhenti di titik box {target['color']}, berputar menghadap box"
+                )
                 self._imaging_step("face", current_time)
             else:
                 self.imaging_wp += 1
@@ -804,13 +811,14 @@ class AsvMissionController(Node):
             self._dock_final_run(current_time)
 
     def _dock_final_run(self, current_time):
-        """Straight run along the dock line into the balls, until pushed in or blocked.
+        """Straight run along the dock line at the balls, stopping just short of them (G13).
 
         The line comes from the pose estimate (IMU heading, error a few centimeters). Vision only
         steers when the whole cluster of three balls is in view; with one or two the mean bearing
-        pulls the robot toward the edge of the cluster. The run ends when the robot has pushed in
-        (x past touch_x) or is blocked: wheel odometry stops advancing against a ball, so the
-        pose estimate not moving while driving forward means it is touching.
+        pulls the robot toward the edge of the cluster. The run ends at the stop position (x past
+        dock_stop_x, a small gap before the balls) or when blocked: wheel odometry stops
+        advancing against an obstacle, so the pose estimate not moving while driving forward
+        means the robot is touching something.
         """
         aim = (
             docking_aim(self.vision_detections.get("blue", []))
@@ -822,14 +830,14 @@ class AsvMissionController(Node):
             self.dock_vision_seen = True
         else:
             angular = dock_line_command(self.position[1], self.heading, DOCK["line_y"])
-        speed = 0.3 if self.position[0] < DOCK["touch_x"] - 0.8 else 0.2
-        pushed_in = self.position[0] >= DOCK["touch_x"]
+        speed = 0.3 if self.position[0] < self.dock_stop_x - 0.8 else 0.2
+        pushed_in = self.position[0] >= self.dock_stop_x
         blocked = self.dock_stall.update(current_time, self.position, speed > 0.0)
         travelled = math.dist(self.position, self.dock_start_position)
         if pushed_in or blocked:
             self.get_logger().info(
-                "Bola biru disentuh, docking selesai "
-                f"({'posisi' if pushed_in else 'terblokir'}, x={self.position[0]:.2f}, "
+                f"{DOCK['id']}: posisi akhir tercapai di depan bola biru "
+                f"({'berhenti di jarak aman' if pushed_in else 'terblokir'}, x={self.position[0]:.2f}, "
                 f"vision={getattr(self, 'dock_vision_seen', False)})"
             )
         elif travelled > 6.0:

@@ -82,7 +82,9 @@ ketinggian 22 m di atas lapangan kiri) untuk analisis. Friction caster
 dideklarasikan lewat `<gazebo reference>` di URDF karena blok `<surface>` di
 dalam `<collision>` URDF diabaikan konverter; dengan friction default, caster
 mengerem putaran sehingga yaw hanya ~35% dari perintah. `wheel_separation`
-DiffDrive juga disamakan dengan geometri roda (0,136 m).
+DiffDrive juga disamakan dengan geometri roda (0,136 m). Kapasitas baterai dinaikkan 10x:
+plugin baterai memutus daya pada sekitar 223 detik simulasi dengan 2,5 Ah sehingga robot
+membeku di tengah misi (terlihat seperti berhenti di depan bola).
 
 Kontrol gerak aktif menggunakan pasangan bola merah-hijau dari kamera secara
 langsung (`asv_pair_follower.py`); daftar waypoint dan gate G01-G10 tidak
@@ -148,6 +150,27 @@ tersedia opsi `route_guidance:=true` (default mati, kontrol tetap murni visual):
 Cara menjalankan: `ros2 launch my_robot asv_gazebo.launch.py` lalu atur parameter
 controller `route_guidance:=true`, atau di lab
 `make lab-run NAME=x ARGS="--duration 260 --params route_guidance=true"`.
+
+Setelah G10, dengan `route_guidance` dan `imaging_mission` (default aktif), robot
+mengikuti jalur di gambar lapangan melewati dua box dan docking. Titik-titiknya
+diberi nomor seperti gate:
+
+| Titik | Posisi (x, y) | Apa yang dilakukan robot |
+|---|---|---|
+| G11 | (-24,85; -11,00) | berhenti di selatan box biru, berputar menghadap utara ke box, pusatkan dengan vision, foto |
+| G12 | (-22,05; -10,00) | berhenti di utara box hijau, berputar menghadap selatan ke box, pusatkan dengan vision, foto |
+| G13 | (-5,92; -12,75) | posisi akhir: lurus ke bola biru tengah di dock, berhenti 0,20 m di depan bola (`dock_stop_gap`) |
+
+G11 adalah box biru dan G12 box hijau, mengikuti urutan robot mengunjunginya.
+Jalurnya turun di sisi barat, lewat selatan box biru, lewat utara box hijau, lalu
+menyusuri bagian bawah ke dock. Foto disimpan oleh node vision di `photo_dir`
+(default `~/asv_photos`, file mentah dan beranotasi serta `index.jsonl`), dan dilaporkan
+di topic `/asv/imaging/photo`. Perintah foto dikirim ke `/asv/imaging/capture`. Box dikenali
+dari blob persegi (isian >= 86%, bola sekitar 78%) dengan jarak dari tinggi box 0,6 m.
+Pendekatan akhir ke G13 memegang garis y=-12,75 dengan estimasi pose (heading IMU), memakai
+vision hanya bila ketiga bola terlihat, dan berakhir saat robot sampai di titik berhenti
+(celah `dock_stop_gap` = 0,20 m dari bagian terluar bola ke bagian depan robot; naikkan untuk
+berhenti lebih jauh) atau terblokir (posisi tidak maju saat maju).
 
 Rentang warna merah dipersempit ke hue 0-8 dan 170-179: dinding coklat (hue 14-15)
 sebelumnya ikut masuk mask merah, dan lubang bundar di dinding di belakang bola

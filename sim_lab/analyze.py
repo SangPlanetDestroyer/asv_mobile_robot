@@ -21,10 +21,12 @@ CONTACT_DISTANCE = field.BALL_RADIUS + field.ROBOT_RADIUS
 MAX_STALL_SECONDS = 5.0       # standing still while not deliberately searching
 MAX_TRACK_FLIPS_PER_MIN = 20  # angular command sign changes while tracking
 MIN_STEP = 1e-4
+POINT_RADIUS = 0.6            # m, G11/G12: how close to the stop-and-turn point the photo is taken
+FINAL_RADIUS = 0.45           # m, G13: how close to the final position the run ends
 PHOTO_MAX_BEARING = 0.35      # rad, box center vs the camera axis at the moment of the photo
 PHOTO_DISTANCE = (1.0, 3.5)   # m, camera to box center
 CAMERA_OFFSET = 0.075         # camera is ahead of the base_link origin
-DOCK_TOUCH_DISTANCE = field.ROBOT_RADIUS + 0.30 + 0.06  # robot center to a blue ball center
+DOCK_CLEARANCE = 0.35         # m, robot center to the nearest blue ball center: closer is contact (~0.23-0.30)
 BOX_CLEARANCE = field.ROBOT_RADIUS
 MISSION_PHOTOS = (
     ("underwater_blue", "box_blue_left_outer"),
@@ -149,35 +151,40 @@ def load_events(run):
 
 
 def mission_checks(run, rows):
-    """Photos of the boxes (taken facing them) and docking at the blue balls."""
+    """G11/G12 (stop, turn to the box, photo), G13 (final position) and the docking contact."""
     events = load_events(run)
     boxes = field.load_boxes()
+    points = {p["id"]: p for p in field.mission_points()}
     checks = {}
     details = {}
     for label, box_name in MISSION_PHOTOS:
+        point = next(p for p in points.values() if p["label"] == label)
         event = next((e for e in events if e.get("label") == label), None)
-        ok = False
+        photo_ok = False
+        reached = False
         if event and event.get("gt") and event.get("path"):
             x, y, yaw = event["gt"]
             camera = (x + CAMERA_OFFSET * math.cos(yaw), y + CAMERA_OFFSET * math.sin(yaw))
             center = boxes[box_name][:2]
             distance = math.dist(camera, center)
-            bearing = math.atan2(
-                math.sin(math.atan2(center[1] - camera[1], center[0] - camera[0]) - yaw),
-                math.cos(math.atan2(center[1] - camera[1], center[0] - camera[0]) - yaw),
-            )
-            ok = (
+            to_box = math.atan2(center[1] - camera[1], center[0] - camera[0])
+            bearing = math.atan2(math.sin(to_box - yaw), math.cos(to_box - yaw))
+            from_point = math.dist((x, y), point["position"])
+            photo_ok = (
                 bool(event.get("box_visible"))
                 and abs(bearing) <= PHOTO_MAX_BEARING
                 and PHOTO_DISTANCE[0] <= distance <= PHOTO_DISTANCE[1]
             )
-            details[label] = {
-                "t": event["t"], "distance_m": round(distance, 2), "bearing_rad": round(bearing, 3),
+            reached = from_point <= POINT_RADIUS
+            details[point["id"]] = {
+                "label": label, "t": event["t"], "from_point_m": round(from_point, 2),
+                "distance_m": round(distance, 2), "bearing_rad": round(bearing, 3),
                 "box_visible": bool(event.get("box_visible")), "path": event["path"],
             }
         else:
-            details[label] = None
-        checks[f"photo_{label}"] = ok
+            details[point["id"]] = None
+        checks[f"reached_{point['id']}_stop_and_turn_(<={POINT_RADIUS}m)"] = reached
+        checks[f"photo_{label}"] = photo_ok
 
     footprints = [boxes["box_blue_left_outer"], boxes["box_green_left_inner"]]
     closest_box = min(
@@ -187,8 +194,13 @@ def mission_checks(run, rows):
 
     blue_balls = field.load_blue_balls()
     closest_blue = min(math.dist((r["x"], r["y"]), ball) for r in rows for ball in blue_balls)
-    checks[f"touched_blue_balls_(<={DOCK_TOUCH_DISTANCE:.2f}m)"] = closest_blue <= DOCK_TOUCH_DISTANCE
-    checks["mission_finished"] = rows[-1]["state"] == "FINISHED"
+    checks[f"stopped_short_of_blue_balls_(>={DOCK_CLEARANCE}m)"] = closest_blue >= DOCK_CLEARANCE
+    final = points["G13"]["position"]
+    end = rows[-1]
+    final_distance = math.dist((end["x"], end["y"]), final)
+    checks[f"reached_G13_final_(<={FINAL_RADIUS}m)"] = final_distance <= FINAL_RADIUS
+    checks["mission_finished"] = end["state"] == "FINISHED"
+    details["G13"] = {"t": end["t"], "from_point_m": round(final_distance, 2)}
     details["closest_box_m"] = round(closest_box, 3)
     details["closest_blue_ball_m"] = round(closest_blue, 3)
     return checks, details
@@ -277,12 +289,21 @@ def render_report(s):
         else:
             lines.append(f"| {p['id']} | no | | |")
     if s.get("mission"):
-        lines += ["", "## Boxes and docking", ""]
-        for label, _ in MISSION_PHOTOS:
-            d = s["mission"].get(label)
+        lines += [
+            "", "## G11-G13 (boxes and dock)", "",
+            "| Point | Reached | t (s) | Distance from the point (m) |", "|---|---|---|---|",
+        ]
+        for point_id in ("G11", "G12", "G13"):
+            d = s["mission"].get(point_id)
+            if d is None:
+                lines.append(f"| {point_id} | no | | |")
+            else:
+                lines.append(f"| {point_id} | yes | {d['t']} | {d['from_point_m']} |")
+        for point_id in ("G11", "G12"):
+            d = s["mission"].get(point_id)
             lines.append(
-                f"- {label}: " + ("no photo" if d is None else
-                f"t={d['t']} s, {d['distance_m']} m from the box, bearing {d['bearing_rad']} rad, "
+                f"- {point_id} photo: " + ("none" if d is None else
+                f"{d['distance_m']} m from the box, bearing {d['bearing_rad']} rad, "
                 f"box visible {d['box_visible']}, `{d['path']}`")
             )
         lines.append(

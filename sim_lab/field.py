@@ -2,9 +2,11 @@
 
 import math
 import re
+import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "ros2_ws" / "src" / "my_robot"))
 WORLD_FILE = REPO / "worlds" / "asv_field.world"
 
 BALL_RADIUS = 0.35
@@ -100,3 +102,10 @@ def distance_to_rectangle(point, rectangle):
     dx = max(abs(point[0] - cx) - sx / 2.0, 0.0)
     dy = max(abs(point[1] - cy) - sy / 2.0, 0.0)
     return math.hypot(dx, dy)
+
+
+def mission_points():
+    """G11-G13 (stop-and-turn at the blue and green box, final position at the blue balls)."""
+    import asv_mission_plan
+
+    return asv_mission_plan.mission_points()

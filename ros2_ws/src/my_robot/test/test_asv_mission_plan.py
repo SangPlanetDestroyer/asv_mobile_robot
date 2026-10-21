@@ -5,12 +5,13 @@ from asv_mission_plan import (
     DOCK,
     IMAGING_TARGETS,
     bearing_to,
+    dock_stop_x,
+    mission_points,
     box_centering_command,
     StallDetector,
     dock_line_command,
     docking_aim,
     docking_command,
-    docking_coast_distance,
     face_command,
     pick_box,
 )
@@ -105,16 +106,38 @@ class MissionPlanTests(unittest.TestCase):
         idle.update(0.0, position, False)
         self.assertFalse(idle.update(5.0, position, False))  # not driving: not a stall
 
-    def test_dock_touch_position_is_just_before_the_balls(self):
+    def test_dock_stop_leaves_a_gap_in_front_of_the_balls(self):
         ball_x = DOCK["balls"][1][0]
-        self.assertTrue(ball_x - 0.4 < DOCK["touch_x"] < ball_x)
+        front = dock_stop_x() + DOCK["front_offset"]  # front of the robot
+        widest_point = ball_x - DOCK["ball_radius"]
+        self.assertAlmostEqual(widest_point - front, DOCK["stop_gap"])
+        self.assertAlmostEqual(dock_stop_x(0.0) - dock_stop_x(0.3), 0.3)  # a bigger gap stops earlier
+        self.assertLess(dock_stop_x(), ball_x - 0.4)
 
-    def test_docking_command_and_coast(self):
+    def test_docking_command(self):
         linear, angular = docking_command(0.2)
         self.assertEqual(linear, 0.30)
         self.assertLess(angular, 0.0)
-        self.assertAlmostEqual(docking_coast_distance(0.85), 0.58)
-        self.assertEqual(docking_coast_distance(0.2), 0.0)
+
+    def test_mission_points_are_g11_to_g13_in_visiting_order(self):
+        points = mission_points()
+        self.assertEqual([p["id"] for p in points], ["G11", "G12", "G13"])
+        self.assertEqual([p["label"] for p in points], ["underwater_blue", "surface_green", "dock"])
+
+    def test_g11_and_g12_stop_in_front_of_their_box_facing_it(self):
+        points = mission_points()
+        for point, target in zip(points[:2], IMAGING_TARGETS):
+            self.assertEqual(point["position"], target["waypoints"][-1])
+            to_box = bearing_to(point["position"], target["box"])
+            self.assertAlmostEqual(math.atan2(math.sin(point["heading"] - to_box), math.cos(point["heading"] - to_box)), 0.0)
+        # the blue box is north of its stop point, the green box south of its stop point
+        self.assertAlmostEqual(points[0]["heading"], math.pi / 2, places=2)
+        self.assertAlmostEqual(points[1]["heading"], -math.pi / 2, places=2)
+
+    def test_g13_is_the_stop_position_on_the_dock_line(self):
+        final = mission_points()[2]
+        self.assertEqual(final["position"], (dock_stop_x(), DOCK["line_y"]))
+        self.assertEqual(final["heading"], DOCK["heading"])
 
 
 if __name__ == "__main__":

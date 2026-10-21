@@ -6,11 +6,12 @@ from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
     IncludeLaunchDescription,
+    OpaqueFunction,
     SetEnvironmentVariable,
 )
 from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
@@ -25,6 +26,9 @@ def generate_launch_description():
     enable_mission_controller = LaunchConfiguration("enable_mission_controller")
     enable_motion_test = LaunchConfiguration("enable_motion_test")
     gui = LaunchConfiguration("gui")
+    spawn_x = LaunchConfiguration("spawn_x")
+    spawn_y = LaunchConfiguration("spawn_y")
+    spawn_yaw = LaunchConfiguration("spawn_yaw")
     gazebo_resource_path = SetEnvironmentVariable(
         name="GZ_SIM_RESOURCE_PATH",
         value=(
@@ -72,26 +76,41 @@ def generate_launch_description():
             "-file",
             str(urdf_path),
             "-x",
-            "-4.47",
+            spawn_x,
             "-y",
-            "-11.00",
+            spawn_y,
             "-z",
             "0.06",
             "-Y",
-            "1.5708",
+            spawn_yaw,
         ],
     )
 
-    mission_controller = Node(
-        package=package_name,
-        executable="asv_mission_controller",
-        name="asv_mission_controller",
-        output="screen",
-        parameters=[{"use_sim_time": True}],
-        condition=UnlessCondition(
-            PythonExpression(["'", enable_mission_controller, "' == 'false'"])
-        ),
-    )
+    controller_params = LaunchConfiguration("controller_params")
+
+    def mission_controller_action(context):
+        if enable_mission_controller.perform(context) == "false":
+            return []
+        parameter_sets = [{"use_sim_time": True}]
+        params_file = controller_params.perform(context)
+        if params_file:
+            parameter_sets.append(params_file)
+        spawn_pose = [
+            float(spawn_x.perform(context)),
+            float(spawn_y.perform(context)),
+            float(spawn_yaw.perform(context)),
+        ]
+        return [
+            Node(
+                package=package_name,
+                executable="asv_mission_controller",
+                name="asv_mission_controller",
+                output="screen",
+                parameters=[*parameter_sets, {"spawn_pose": spawn_pose}],
+            )
+        ]
+
+    mission_controller = OpaqueFunction(function=mission_controller_action)
 
     motion_test = Node(
         package=package_name,
@@ -133,6 +152,10 @@ def generate_launch_description():
             "/camera/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo",
         ),
         (
+            "top_camera_image_bridge",
+            "/top_camera/image_raw@sensor_msgs/msg/Image[gz.msgs.Image",
+        ),
+        (
             "world_control_bridge",
             "/world/asv_field/control@ros_gz_interfaces/srv/ControlWorld",
         ),
@@ -155,6 +178,10 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
+            DeclareLaunchArgument("spawn_x", default_value="-4.47"),
+            DeclareLaunchArgument("spawn_y", default_value="-11.0"),
+            DeclareLaunchArgument("spawn_yaw", default_value="1.5708"),
+            DeclareLaunchArgument("controller_params", default_value=""),
             DeclareLaunchArgument("enable_mission_controller", default_value="true"),
             DeclareLaunchArgument("enable_motion_test", default_value="false"),
             DeclareLaunchArgument("gui", default_value="false"),

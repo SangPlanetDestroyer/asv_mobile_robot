@@ -5,7 +5,7 @@ from asv_pair_follower import (
     FollowMode,
     PairFollower,
     pair_aim_error,
-    pair_geometry,
+    pair_midpoint,
     pair_is_ordered,
 )
 
@@ -29,17 +29,14 @@ def make_pair(mid_right, depth, width=1.8, tilt=0.0):
 
 
 class PairGeometryTests(unittest.TestCase):
-    def test_symmetric_pair_has_zero_offset_and_forward_normal(self):
-        (mid_right, mid_forward), normal, width = pair_geometry(make_pair(0.0, 3.0))
+    def test_symmetric_pair_has_zero_offset(self):
+        mid_right, mid_forward = pair_midpoint(make_pair(0.0, 3.0))
 
         self.assertAlmostEqual(mid_right, 0.0)
         self.assertAlmostEqual(mid_forward, 3.0)
-        self.assertAlmostEqual(normal[0], 0.0)
-        self.assertAlmostEqual(normal[1], 1.0)
-        self.assertAlmostEqual(width, 1.8)
 
     def test_midpoint_uses_depth_so_unequal_ranges_do_not_skew_it(self):
-        (mid_right, mid_forward), _, _ = pair_geometry(make_pair(0.5, 3.0, tilt=0.3))
+        mid_right, mid_forward = pair_midpoint(make_pair(0.5, 3.0, tilt=0.3))
 
         self.assertAlmostEqual(mid_right, 0.5)
         self.assertAlmostEqual(mid_forward, 3.0)
@@ -167,7 +164,7 @@ class PairFollowerTests(unittest.TestCase):
         self.step([make_pair(0.0, 1.6)])
         for _ in range(10):
             self.step([])
-        self.step([make_pair(0.2, 3.0)])
+        self.step([make_pair(0.2, 1.5)])
 
         self.assertEqual(self.follower.mode, FollowMode.TRACK)
 
@@ -204,6 +201,94 @@ class PairFollowerTests(unittest.TestCase):
 
             self.assertEqual(math.copysign(1.0, first_turn), direction)
             self.assertEqual(linear, 0.0)
+
+    def test_next_gate_is_ignored_while_driving_through_the_current_one(self):
+        self.step([make_pair(0.0, 1.6)])
+        linear, angular = self.step([make_pair(-1.0, 3.4)])
+
+        self.assertEqual(self.follower.mode, FollowMode.COAST)
+        self.assertEqual(angular, 0.0)
+        self.assertGreater(linear, 0.0)
+
+    def test_same_gate_detected_again_while_passing_resumes_tracking(self):
+        self.step([make_pair(0.0, 1.6)])
+        for _ in range(4):
+            self.step([])
+        self.step([make_pair(0.05, 1.3)])
+
+        self.assertEqual(self.follower.mode, FollowMode.TRACK)
+
+    def test_next_gate_is_accepted_after_the_gate_plane_is_crossed(self):
+        self.step([make_pair(0.0, 1.6)])
+        while True:
+            self.step([make_pair(-1.0, 3.4)])
+            if self.follower.lost_travel >= self.follower.coast_distance:
+                break
+        self.step([make_pair(-1.0, 1.8)])
+
+        self.assertEqual(self.follower.mode, FollowMode.TRACK)
+
+    def test_search_sweep_uses_measured_heading_instead_of_commands(self):
+        follower = PairFollower(search_turn_direction=1.0)
+        follower.update(0.0, [make_pair(0.0, 1.0)], 0.0, heading=0.0)
+        time = 0.0
+        heading = 0.0
+        turns = []
+        for _ in range(2000):
+            time += 0.05
+            linear, angular = follower.update(time, [], 0.0, heading=heading)
+            if follower.mode == FollowMode.SEARCH and angular != 0.0:
+                heading += 0.5 * angular * 0.05  # robot only follows half of the command
+                turns.append(heading)
+            if turns and turns[-1] > 1.7 and angular < 0.0:
+                break
+
+        self.assertGreaterEqual(max(turns), 1.69)
+        self.assertLess(max(turns), 1.85)
+
+    def test_search_turns_toward_the_missing_partner_instead_of_creeping(self):
+        follower = PairFollower()
+        linear, angular = follower.update(1.0, [], 1.0, unmatched_color="green")
+        self.assertEqual(linear, 0.0)
+        self.assertGreater(angular, 0.0)  # nearest ball is green: its red partner is on the left
+
+        linear, angular = follower.update(1.05, [], 1.05, unmatched_color="red")
+        self.assertEqual(linear, 0.0)
+        self.assertLess(angular, 0.0)  # nearest ball is red: its green partner is on the right
+
+    def test_no_unmatched_ball_keeps_normal_search(self):
+        follower = PairFollower()
+        linear, angular = follower.update(1.0, [], 1.0, unmatched_color=None)
+        self.assertGreater(linear, 0.0)
+        self.assertEqual(angular, 0.0)
+
+    def test_exit_clearance_ends_coast_before_the_gate_plane(self):
+        self.step([make_pair(0.0, 1.5)])
+        self.assertAlmostEqual(self.follower.last_range, 1.5)
+        self.step([])
+        self.assertAlmostEqual(self.follower.coast_distance, 1.4)
+
+    def test_coast_keeps_going_past_the_release_point_until_the_gate_is_behind(self):
+        self.step([make_pair(0.0, 1.5)])
+        self.step([])
+        release, end = self.follower.coast_distance, self.follower.coast_end
+        self.assertAlmostEqual(release, 1.4)
+        self.assertAlmostEqual(end, 2.0)
+        while self.follower.lost_travel < end - 0.05:
+            self.step([])
+            self.assertEqual(self.follower.mode, FollowMode.COAST)
+        self.assertGreater(self.follower.lost_travel, release)
+
+    def test_dropout_far_from_the_gate_fades_out_the_last_steering(self):
+        _, tracked = self.step([make_pair(0.8, 4.0)])
+        self.assertLess(tracked, 0.0)
+        _, first = self.step([])
+        for _ in range(8):
+            _, later = self.step([])
+
+        self.assertLess(first, 0.0)
+        self.assertLess(abs(later), abs(first))
+        self.assertEqual(self.follower.mode, FollowMode.COAST)
 
 
 if __name__ == "__main__":

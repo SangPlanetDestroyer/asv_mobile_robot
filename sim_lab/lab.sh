@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Host driver for the simulation lab (Docker). See sim_lab/README.md.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+IMAGE=${ASV_LAB_IMAGE:-asv-lab:latest}
+
+usage() {
+    cat <<USAGE
+Usage:
+  sim_lab/lab.sh build                      Build the lab image (BASE_IMAGE=... to reuse a local ROS image)
+  sim_lab/lab.sh run NAME [options]         Run one scenario headless, record and analyze
+      --duration S      simulated seconds (default 120)
+      --spawn X Y YAW   start pose (default -4.47 -11.0 1.5708)
+      --gates A-B       only these gates must be passed, e.g. G04-G07 (runs starting mid-course)
+      --params K=V,..   controller ROS parameters for this run, e.g. pair_steering_gain=2.4
+      --plant           open-loop plant identification (no controller), 60 s
+      --urdf-sed EXPR   sed -E expression applied to the installed URDF (experiments)
+      --gpu / --cpu     force NVIDIA GPU or software rendering (default: GPU when Docker has the nvidia runtime)
+  sim_lab/lab.sh analyze [--gates A-B] NAME...  Re-run the analysis on recorded runs
+  sim_lab/lab.sh test                       Run the package unit tests in the container
+USAGE
+}
+
+image_exists() { docker image inspect "$IMAGE" >/dev/null 2>&1; }
+
+case "${1:-}" in
+build)
+    docker build -t "$IMAGE" ${BASE_IMAGE:+--build-arg BASE_IMAGE="$BASE_IMAGE"} sim_lab
+    ;;
+run)
+    shift
+    name=${1:?run needs a NAME}; shift
+    duration=120; sx=-4.47; sy=-11.0; syaw=1.5708; gpu=(); scenario=course; use_gpu=auto; urdf_sed=''; gates=''; params=''
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --duration) duration=$2; shift 2;;
+            --spawn) sx=$2; sy=$3; syaw=$4; shift 4;;
+            --plant) scenario=plant; duration=60; shift;;
+            --gates) gates=$2; shift 2;;
+            --params) params=$2; shift 2;;
+            --urdf-sed) urdf_sed=$2; shift 2;;
+            --gpu) use_gpu=yes; shift;;
+            --cpu) use_gpu=no; shift;;
+            *) usage; exit 1;;
+        esac
+    done
+    image_exists || { echo "image $IMAGE missing, run: sim_lab/lab.sh build" >&2; exit 1; }
+    if [[ $use_gpu == auto ]]; then docker info 2>/dev/null | grep -q nvidia && use_gpu=yes || use_gpu=no; fi
+    [[ $use_gpu == yes ]] && gpu=(--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all)
+    domain=$(( (RANDOM % 100) + 1 ))
+    docker run --rm --name "asv_lab_$name" --cpus "${LAB_CPUS:-3}" --user "$(id -u):$(id -g)" "${gpu[@]}" \
+        -e HOME=/tmp/h -e GZ_IP=127.0.0.1 -e GZ_PARTITION="asv_lab_$name" -e ROS_DOMAIN_ID=$domain \
+        -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
+        -e PARAMS="$params" -e GATES="$gates" -e URDF_SED="$urdf_sed" -e SCENARIO="$scenario" -e RUN_NAME="$name" -e DURATION="$duration" -e SPAWN_X="$sx" -e SPAWN_Y="$sy" -e SPAWN_YAW="$syaw" \
+        -v "$PWD:/ws" --entrypoint bash "$IMAGE" /ws/sim_lab/in_container.sh
+    ;;
+analyze)
+    shift
+    image_exists || { echo "image $IMAGE missing" >&2; exit 1; }
+    spec=(); if [[ ${1:-} == --gates ]]; then spec=(--gates "$2"); shift 2; fi
+    dirs=(); for n in "$@"; do dirs+=("/ws/sim_lab/runs/$n"); done
+    docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/ws" --entrypoint python3 "$IMAGE" /ws/sim_lab/analyze.py "${spec[@]}" "${dirs[@]}"
+    ;;
+test)
+    image_exists || { echo "image $IMAGE missing" >&2; exit 1; }
+    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/h -v "$PWD:/ws" -w /ws/ros2_ws/src/my_robot --entrypoint bash "$IMAGE" \
+        -c 'source /opt/ros/jazzy/setup.bash && PYTHONPATH=.:$PYTHONPATH python3 -m unittest discover -s test -p "test_*.py"'
+    ;;
+*)
+    usage; exit 1;;
+esac

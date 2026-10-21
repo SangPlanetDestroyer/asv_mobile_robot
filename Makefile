@@ -1,7 +1,8 @@
 SHELL := /bin/zsh
 .DEFAULT_GOAL := help
 
-.PHONY: help build test headless gazebo-gui motion-test-gui python-gui field
+.PHONY: help build test headless gazebo-gui motion-test-gui python-gui field \
+	lab-build lab-test lab-run lab-suite lab-analyze
 
 help:
 	@printf '%s\n' \
@@ -12,7 +13,14 @@ help:
 	  '  make gazebo-gui  Jalankan robot + GUI Gazebo' \
 	  '  make motion-test-gui Jalankan loop tes gerak di Gazebo + dashboard' \
 	  '  make python-gui  Jalankan dashboard monitor Python (Tkinter)' \
-	  '  make field       Jalankan world lapangan tanpa robot'
+	  '  make field       Jalankan world lapangan tanpa robot' \
+	  '' \
+	  'Lab simulasi (Docker, merekam + menganalisis otomatis, lihat sim_lab/README.md):' \
+	  '  make lab-build                       Build image lab (sekali)' \
+	  '  make lab-test                        Unit test di container' \
+	  '  make lab-run NAME=x [ARGS="..."]      Satu skenario, mis. ARGS="--duration 120 --gates G01-G03"' \
+	  '  make lab-suite [TAG=x]               7 skenario regresi + tabel hasil' \
+	  '  make lab-analyze NAME=x [GATES=A-B]  Ulangi analisis run yang sudah ada'
 
 build:
 	source /opt/ros/jazzy/setup.zsh && cd ros2_ws && colcon build --packages-select my_robot
@@ -34,3 +42,23 @@ python-gui: build
 
 field:
 	./scripts/run_asv_field.zsh
+
+# Lab simulasi memakai skrip bash + Docker, bukan ROS di host.
+lab-%: SHELL := /bin/bash
+
+lab-build:
+	sim_lab/lab.sh build
+
+lab-test:
+	sim_lab/lab.sh test
+
+lab-run:
+	@test -n "$(NAME)" || { echo 'pakai: make lab-run NAME=<nama> [ARGS="--duration 120"]'; exit 1; }
+	sim_lab/lab.sh run $(NAME) $(ARGS)
+
+lab-suite:
+	sim_lab/suite.sh $(TAG)
+
+lab-analyze:
+	@test -n "$(NAME)" || { echo 'pakai: make lab-analyze NAME=<nama> [GATES=G04-G07]'; exit 1; }
+	sim_lab/lab.sh analyze $(if $(GATES),--gates $(GATES)) $(NAME)

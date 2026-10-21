@@ -111,14 +111,16 @@ bola dari pasangan terdekat yang dipilih controller. Bola merah di sisi kiri
 dan hijau di sisi kanan ditampilkan dengan midpoint beserta koordinatnya.
 Deteksi bola dibatasi ke estimasi jarak maksimal 5 m (`max_ball_range_m`);
 estimasi ini berasal dari diameter bola dalam piksel dan diameter fisik yang
-dikonfigurasi, bukan dari sensor depth.
+dikonfigurasi, bukan dari sensor depth. Siluet bola parsial kini diterima bila
+dukungan tepi lingkarannya mencapai minimal 28% dari keliling.
 Saat pasangan gate terdeteksi tetapi hijau berada di kiri garis tengah atau
 merah di kanan, controller tetap di `SEARCH` dan berputar berlawanan arah
 sapuan sampai kedua bola terdeteksi pada sisi yang benar.
 Gerak menuju gate hanya dimulai setelah pasangan merah dan hijau sama-sama
 terdeteksi serta cocok. Jika hanya satu warna terlihat, robot mencari ulang
-pasangan dan tidak maju; posisi bola yang hilang tidak diperkirakan dari
-koordinat gate.
+pasangan tanpa maju: hijau terdeteksi saja (hijau=`True`, merah=`False`)
+memerintahkan putar kiri, sedangkan merah saja memerintahkan putar kanan.
+Posisi bola yang hilang tidak diperkirakan dari koordinat gate.
 Status misi dan checkpoint juga tersedia di `/asv/monitoring` melalui
 `gate_state`, `gate_index`, dan `gate_event`; jumlah target default adalah 10
 pasangan.

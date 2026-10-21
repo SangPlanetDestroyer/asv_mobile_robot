@@ -9,6 +9,7 @@ from asv_mission_controller import (
     normalize_angle,
     normalize_angle_prefer_left,
     pair_order_correction_turn,
+    single_color_search_turn,
 )
 
 
@@ -64,6 +65,12 @@ class DriveCommandTests(unittest.TestCase):
     def test_pair_order_correction_turns_opposite_to_scan_direction(self):
         self.assertLess(pair_order_correction_turn(1), 0.0)
         self.assertGreater(pair_order_correction_turn(-1), 0.0)
+
+    def test_single_green_turns_left_and_single_red_turns_right(self):
+        self.assertGreater(single_color_search_turn(False, True), 0.0)
+        self.assertLess(single_color_search_turn(True, False), 0.0)
+        self.assertIsNone(single_color_search_turn(False, False))
+        self.assertIsNone(single_color_search_turn(True, True))
 
     def test_gate_targets_stage_midpoint_and_exit_in_traversal_order(self):
         approach = gate_navigation_target(TEST_GATE, GateState.SEARCH)

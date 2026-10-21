@@ -4,6 +4,7 @@ import unittest
 from asv_pair_follower import (
     FollowMode,
     PairFollower,
+    guidance_to_gate,
     pair_aim_error,
     pair_midpoint,
     pair_is_ordered,
@@ -289,6 +290,79 @@ class PairFollowerTests(unittest.TestCase):
         self.assertLess(first, 0.0)
         self.assertLess(abs(later), abs(first))
         self.assertEqual(self.follower.mode, FollowMode.COAST)
+
+    def test_search_sweeps_a_narrow_arc_first_and_widens_when_nothing_is_found(self):
+        follower = PairFollower(search_turn_direction=1.0)
+        follower.update(0.0, [make_pair(0.0, 1.0)], 0.0, heading=0.0)
+        time, heading = 0.0, 0.0
+        extremes = []
+        last_sign = 0.0
+        for _ in range(4000):
+            time += 0.05
+            _, angular = follower.update(time, [], 0.0, heading=heading)
+            if follower.mode != FollowMode.SEARCH:
+                continue
+            heading += angular * 0.05
+            sign = math.copysign(1.0, angular) if angular else last_sign
+            if last_sign and sign != last_sign:
+                extremes.append(round(heading, 1))
+            last_sign = sign
+            if len(extremes) >= 5:
+                break
+
+        # left 0.8, right -0.8, back to center, then left 1.75, right -1.75
+        self.assertAlmostEqual(extremes[0], 0.8, delta=0.15)
+        self.assertAlmostEqual(extremes[1], -0.8, delta=0.15)
+        self.assertGreater(max(extremes), 1.6)
+        self.assertLess(min(extremes), -1.6)
+
+    def test_guidance_goes_to_the_pre_approach_point_then_faces_the_gate(self):
+        gate = {"red": (-0.9, 10.0), "green": (0.9, 10.0), "direction": (0.0, 1.0)}
+        error, distance, stage = guidance_to_gate(gate, (0.0, 0.0), math.pi / 2, "approach")
+        self.assertEqual(stage, "approach")
+        self.assertAlmostEqual(distance, 6.0)  # pre-approach point is 4 m before the center
+        self.assertAlmostEqual(error, 0.0)
+
+        # target to the left of the heading -> positive error
+        error, _, _ = guidance_to_gate(gate, (3.0, 0.0), math.pi / 2, "approach")
+        self.assertGreater(error, 0.0)
+
+        error, distance, stage = guidance_to_gate(gate, (0.2, 5.8), math.pi / 2, "approach")
+        self.assertEqual(stage, "face")
+        self.assertAlmostEqual(distance, 4.2, delta=0.05)
+
+    def test_guided_search_turns_in_place_then_drives_toward_the_target(self):
+        follower = PairFollower()
+        linear, angular = follower.update(1.0, [], 1.0, guide=(1.0, 6.0))
+        self.assertEqual(linear, 0.0)
+        self.assertGreater(angular, 0.0)
+
+        linear, angular = follower.update(1.05, [], 1.05, guide=(-0.1, 6.0))
+        self.assertGreater(linear, 0.0)
+        self.assertLess(angular, 0.0)
+
+    def test_visible_lone_ball_takes_priority_over_route_guidance(self):
+        follower = PairFollower()
+        linear, angular = follower.update(
+            1.0, [], 1.0, unmatched_color="red", guide=(1.0, 6.0)
+        )
+        self.assertEqual(linear, 0.0)
+        self.assertLess(angular, 0.0)
+
+    def test_search_without_guide_is_unchanged(self):
+        follower = PairFollower()
+        linear, angular = follower.update(1.0, [], 1.0)
+        self.assertGreater(linear, 0.0)
+        self.assertEqual(angular, 0.0)
+
+    def test_pair_with_an_implausible_width_is_not_a_gate(self):
+        ghost = make_pair(0.3, 2.0, width=0.1)  # phantom ball next to a real one
+        wide = make_pair(0.0, 3.0, width=4.5)  # two unrelated balls
+        gate = make_pair(0.0, 3.5)
+
+        self.assertIsNone(self.follower.select_pair([ghost]))
+        self.assertIsNone(self.follower.select_pair([wide]))
+        self.assertIs(self.follower.select_pair([ghost, wide, gate]), gate)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@ SHELL := /bin/zsh
 .DEFAULT_GOAL := help
 
 .PHONY: help build test headless gazebo-gui motion-test-gui python-gui field \
-	lab-build lab-test lab-run lab-suite lab-analyze
+	lab-build lab-test lab-run lab-suite lab-analyze lab-stream
 
 help:
 	@printf '%s\n' \
@@ -20,7 +20,8 @@ help:
 	  '  make lab-test                        Unit test di container' \
 	  '  make lab-run NAME=x [ARGS="..."]      Satu skenario, mis. ARGS="--duration 120 --gates G01-G03"' \
 	  '  make lab-suite [TAG=x]               7 skenario regresi + tabel hasil' \
-	  '  make lab-analyze NAME=x [GATES=A-B]  Ulangi analisis run yang sudah ada'
+	  '  make lab-analyze NAME=x [GATES=A-B]  Ulangi analisis run yang sudah ada' \
+	  '  make lab-stream [NAME=x] [PORT=8081] Simulasi terbaik + live view MJPEG di http://<server>:PORT/'
 
 build:
 	source /opt/ros/jazzy/setup.zsh && cd ros2_ws && colcon build --packages-select my_robot
@@ -62,3 +63,6 @@ lab-suite:
 lab-analyze:
 	@test -n "$(NAME)" || { echo 'pakai: make lab-analyze NAME=<nama> [GATES=G04-G07]'; exit 1; }
 	sim_lab/lab.sh analyze $(if $(GATES),--gates $(GATES)) $(NAME)
+
+lab-stream:
+	sim_lab/lab.sh run $(or $(NAME),live) --stream $(or $(PORT),8081) --duration $(or $(DURATION),600) $(ARGS)

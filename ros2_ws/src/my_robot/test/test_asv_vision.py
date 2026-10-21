@@ -75,8 +75,8 @@ class DetectBallCirclesTests(unittest.TestCase):
 class ColorSegmentationTests(unittest.TestCase):
     def test_red_mask_includes_wider_hue_and_low_light_limits(self):
         hsv = np.zeros((20, 60, 3), dtype=np.uint8)
-        hsv[5:15, 5:15] = (14, 60, 45)
-        hsv[5:15, 25:35] = (166, 60, 45)
+        hsv[5:15, 5:15] = (7, 60, 45)
+        hsv[5:15, 25:35] = (172, 60, 45)
         hsv[5:15, 45:55] = (25, 255, 255)
 
         mask = build_color_mask(hsv, "red")
@@ -84,6 +84,20 @@ class ColorSegmentationTests(unittest.TestCase):
         self.assertEqual(mask[10, 10], 255)
         self.assertEqual(mask[10, 30], 255)
         self.assertEqual(mask[10, 50], 0)
+
+    def test_red_mask_accepts_the_red_balls_but_not_the_brown_walls(self):
+        hsv = np.zeros((20, 100, 3), dtype=np.uint8)
+        balls = [(0, 244, 230), (1, 234, 180), (2, 202, 240), (0, 232, 110), (178, 230, 120)]
+        walls = [(15, 164, 112), (14, 166, 95), (11, 200, 115)]
+        for index, color in enumerate(balls + walls):
+            hsv[5:15, index * 12 : index * 12 + 10] = color
+
+        mask = build_color_mask(hsv, "red")
+
+        for index in range(len(balls)):
+            self.assertEqual(mask[10, index * 12 + 5], 255, f"ball {index}")
+        for index in range(len(balls), len(balls) + len(walls)):
+            self.assertEqual(mask[10, index * 12 + 5], 0, f"wall {index - len(balls)}")
 
 
 if __name__ == "__main__":

@@ -40,8 +40,40 @@ def pair_aim_error(pair):
     return math.atan2(mid_right, max(mid_forward, 0.05))
 
 
+def guidance_to_gate(gate, position, heading, stage, approach_distance=4.0, arrive_radius=0.6):
+    """Heading error and distance toward the next gate, for search when no pair is in view.
+
+    stage "approach": go to the pre-approach point, approach_distance before the gate center
+    along its travel direction. Once there ("face"), turn toward the gate center and creep to
+    it so the vision pair comes into view square to the gate. Positive error = target on the
+    left (counter-clockwise). Returns (error, distance, stage).
+    """
+    center = (
+        (gate["red"][0] + gate["green"][0]) / 2.0,
+        (gate["red"][1] + gate["green"][1]) / 2.0,
+    )
+    direction = gate["direction"]
+    pre_approach = (
+        center[0] - direction[0] * approach_distance,
+        center[1] - direction[1] * approach_distance,
+    )
+    if stage == "approach" and math.dist(position, pre_approach) <= arrive_radius:
+        stage = "face"
+    target = pre_approach if stage == "approach" else center
+    bearing = math.atan2(target[1] - position[1], target[0] - position[0])
+    error = math.atan2(math.sin(bearing - heading), math.cos(bearing - heading))
+    return error, math.dist(position, target), stage
+
+
 def fresh_colors(measurement_time, now, stale_after):
     return measurement_time is None or now - measurement_time <= stale_after
+
+
+def pair_lateral_width(pair):
+    """Distance between the two balls across the camera axis, in meters."""
+    red_right = pair["red_range"] * math.tan(pair["red_bearing"])
+    green_right = pair["green_range"] * math.tan(pair["green_bearing"])
+    return green_right - red_right
 
 
 def pair_is_ordered(pair):
@@ -67,12 +99,14 @@ class PairFollower:
         dropout_grace=0.8,
         coast_speed_scale=0.8,
         search_speed=0.3,
-        search_turn_speed=0.5,
-        search_sweep=1.75,
+        search_turn_speed=0.7,
+        search_sweeps=(0.8, 1.75),
         search_step=1.5,
         search_turn_direction=1.0,
         track_continuity_bearing=0.3,
         track_continuity_range=0.8,
+        min_pair_width=0.9,
+        max_pair_width=3.2,
     ):
         self.cruise_speed = cruise_speed
         self.max_angular_speed = max_angular_speed
@@ -90,11 +124,13 @@ class PairFollower:
         self.coast_speed_scale = coast_speed_scale
         self.search_speed = search_speed
         self.search_turn_speed = search_turn_speed
-        self.search_sweep = search_sweep
+        self.search_sweeps = tuple(search_sweeps)
         self.search_step = search_step
         self.search_turn_direction = 1.0 if search_turn_direction >= 0.0 else -1.0
         self.track_continuity_bearing = track_continuity_bearing
         self.track_continuity_range = track_continuity_range
+        self.min_pair_width = min_pair_width
+        self.max_pair_width = max_pair_width
         self.reset()
 
     def reset(self):
@@ -115,13 +151,22 @@ class PairFollower:
         self.search_direction = self.search_turn_direction
         self.search_sweeping = False
         self.search_phase = 0
+        self.search_stage = 0
         self.search_advance = 0.0
         self.search_origin_heading = None
         self.heading = None
         self.unmatched_color = None
+        self.guide = None
 
     def select_pair(self, pairs):
-        ordered = [pair for pair in pairs if pair_is_ordered(pair)]
+        # Gates are 1.8 m wide: a ghost ball next to a real one (zero width) or two unrelated
+        # balls (very wide) is not a gate.
+        ordered = [
+            pair
+            for pair in pairs
+            if pair_is_ordered(pair)
+            and self.min_pair_width <= pair_lateral_width(pair) <= self.max_pair_width
+        ]
         if not ordered:
             return None
         if self.tracked_pair is not None:
@@ -140,7 +185,7 @@ class PairFollower:
                 return closest
         return min(ordered, key=lambda pair: pair["range"])
 
-    def update(self, now, pairs, measurement_time=None, heading=None, unmatched_color=None):
+    def update(self, now, pairs, measurement_time=None, heading=None, unmatched_color=None, guide=None):
         dt = 0.0 if self.last_time is None else clamp(now - self.last_time, 0.0, 0.2)
         self.last_time = now
         self.heading = heading
@@ -149,6 +194,7 @@ class PairFollower:
             if fresh_colors(measurement_time, now, self.stale_after)
             else None
         )
+        self.guide = guide
 
         fresh = measurement_time is None or now - measurement_time <= self.stale_after
         pair = self.select_pair(pairs) if fresh else None
@@ -195,6 +241,7 @@ class PairFollower:
         self.search_turn = 0.0
         self.search_sweeping = True
         self.search_phase = 0
+        self.search_stage = 0
         self.search_direction = self.search_turn_direction
         self.search_advance = 0.0
 
@@ -255,6 +302,7 @@ class PairFollower:
             self.mode = FollowMode.SEARCH
             self.search_turn = 0.0
             self.search_phase = 0
+            self.search_stage = 0
             self.search_advance = 0.0
             self.search_origin_heading = None
             self.search_sweeping = self.ever_tracked
@@ -270,8 +318,16 @@ class PairFollower:
             turn = -self.search_turn_speed if self.unmatched_color == "red" else self.search_turn_speed
             return 0.0, turn
 
+        if self.guide is not None:
+            # Opt-in route hint: head for the next gate until its pair comes into view.
+            error, distance = self.guide
+            if abs(error) > 0.5:
+                return 0.0, clamp(1.2 * error, -self.search_turn_speed, self.search_turn_speed)
+            speed = self.cruise_speed * (0.8 if distance > 1.5 else 0.5)
+            return speed, clamp(1.6 * error, -self.search_turn_speed, self.search_turn_speed)
+
         if self.search_sweeping:
-            target = self.search_direction * self.search_sweep * (
+            target = self.search_direction * self.search_sweeps[self.search_stage] * (
                 (1.0, -1.0, 0.0)[self.search_phase]
             )
             if self.heading is not None:
@@ -285,9 +341,14 @@ class PairFollower:
             if abs(remaining) <= 0.05:
                 self.search_phase += 1
                 if self.search_phase >= 3:
-                    self.search_sweeping = False
                     self.search_phase = 0
-                    self.search_advance = 0.0
+                    if self.search_stage + 1 < len(self.search_sweeps):
+                        # Nothing found: repeat the sweep, wider this time (back at the center).
+                        self.search_stage += 1
+                    else:
+                        self.search_sweeping = False
+                        self.search_stage = 0
+                        self.search_advance = 0.0
                 return 0.0, 0.0
             angular = math.copysign(self.search_turn_speed, remaining)
             if self.heading is None:
@@ -298,6 +359,7 @@ class PairFollower:
         if self.search_advance >= self.search_step:
             self.search_sweeping = True
             self.search_phase = 0
+            self.search_stage = 0
             self.search_turn = 0.0
             self.search_origin_heading = None
         return self.search_speed, 0.0

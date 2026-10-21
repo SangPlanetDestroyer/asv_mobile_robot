@@ -12,6 +12,8 @@ Usage:
       --duration S      simulated seconds (default 120)
       --spawn X Y YAW   start pose (default -4.47 -11.0 1.5708)
       --gates A-B       only these gates must be passed, e.g. G04-G07 (runs starting mid-course)
+      --stream [PORT]   live MJPEG view of the run over HTTP (default 8081, set STREAM_BIND=127.0.0.1 to keep it local)
+      --vision-params K=V,..  vision node parameters, e.g. max_ball_range_m=12
       --params K=V,..   controller ROS parameters for this run, e.g. pair_steering_gain=2.4
       --plant           open-loop plant identification (no controller), 60 s
       --urdf-sed EXPR   sed -E expression applied to the installed URDF (experiments)
@@ -30,13 +32,15 @@ build)
 run)
     shift
     name=${1:?run needs a NAME}; shift
-    duration=120; sx=-4.47; sy=-11.0; syaw=1.5708; gpu=(); scenario=course; use_gpu=auto; urdf_sed=''; gates=''; params=''
+    duration=120; sx=-4.47; sy=-11.0; syaw=1.5708; gpu=(); scenario=course; use_gpu=auto; urdf_sed=''; gates=''; params=''; vparams=''; stream=''
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --duration) duration=$2; shift 2;;
             --spawn) sx=$2; sy=$3; syaw=$4; shift 4;;
             --plant) scenario=plant; duration=60; shift;;
             --gates) gates=$2; shift 2;;
+            --stream) stream=${2:-8081}; [[ ${2:-} =~ ^[0-9]+$ ]] && shift 2 || { stream=8081; shift; };;
+            --vision-params) vparams=$2; shift 2;;
             --params) params=$2; shift 2;;
             --urdf-sed) urdf_sed=$2; shift 2;;
             --gpu) use_gpu=yes; shift;;
@@ -48,11 +52,16 @@ run)
     if [[ $use_gpu == auto ]]; then docker info 2>/dev/null | grep -q nvidia && use_gpu=yes || use_gpu=no; fi
     [[ $use_gpu == yes ]] && gpu=(--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all)
     domain=$(( (RANDOM % 100) + 1 ))
-    docker run --rm --name "asv_lab_$name" --cpus "${LAB_CPUS:-3}" --user "$(id -u):$(id -g)" "${gpu[@]}" \
+    publish=()
+    if [[ -n $stream ]]; then
+        publish=(-p "${STREAM_BIND:-0.0.0.0}:$stream:$stream")
+        echo "Live view: http://<alamat-server>:$stream/   (server: $(hostname -I | tr ' ' ',' | sed 's/,$//'))"
+    fi
+    docker run --rm --name "asv_lab_$name" --cpus "${LAB_CPUS:-3}" --user "$(id -u):$(id -g)" "${gpu[@]}" "${publish[@]}" \
         -e HOME=/tmp/h -e GZ_IP=127.0.0.1 -e GZ_PARTITION="asv_lab_$name" -e ROS_DOMAIN_ID=$domain \
         -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
-        -e PARAMS="$params" -e GATES="$gates" -e URDF_SED="$urdf_sed" -e SCENARIO="$scenario" -e RUN_NAME="$name" -e DURATION="$duration" -e SPAWN_X="$sx" -e SPAWN_Y="$sy" -e SPAWN_YAW="$syaw" \
-        -v "$PWD:/ws" --entrypoint bash "$IMAGE" /ws/sim_lab/in_container.sh
+        -e STREAM_PORT="$stream" -e VISION_PARAMS="$vparams" -e PARAMS="$params" -e GATES="$gates" -e URDF_SED="$urdf_sed" -e SCENARIO="$scenario" -e RUN_NAME="$name" -e DURATION="$duration" -e SPAWN_X="$sx" -e SPAWN_Y="$sy" -e SPAWN_YAW="$syaw" \
+        -v "$PWD:/ws" --entrypoint bash "$IMAGE" -c "$(cat sim_lab/in_container.sh)"
     ;;
 analyze)
     shift

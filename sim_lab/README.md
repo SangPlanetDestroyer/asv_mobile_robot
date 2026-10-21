@@ -49,6 +49,11 @@ Hasil ada di `sim_lab/runs/<nama>/` (tidak di-commit):
 | `robot_cam/` | frame kamera robot tiap 2 detik simulasi |
 | `launch.log`, `recorder.log`, `meta.json` | log dan real-time factor |
 
+## Tuning parameter (terpisah)
+
+`sim_lab/tune.py` mencari parameter controller dengan sep-CMA-ES memakai lab sebagai lingkungan, tanpa
+mengubah default atau hasil di atas. Lihat `sim_lab/TUNING.md`.
+
 ## Live view (stream video)
 
 ```bash

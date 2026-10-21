@@ -20,10 +20,12 @@ asv_mission_controller:
     route_guidance: true
 PARAMS
 
-RVIZ_CONFIG=/tmp/install/my_robot/share/my_robot/rviz/asv.rviz
-if [[ $FIELD == right ]]; then
-    sed 's/^\( *\)X: -15$/\1X: 15/' "$RVIZ_CONFIG" > /tmp/asv_right.rviz; RVIZ_CONFIG=/tmp/asv_right.rviz
-fi
+RVIZ_CONFIG=/tmp/asv_run.rviz
+PYTHONPATH=/ws/ros2_ws/src/my_robot python3 - <<PY
+from asv_rviz_config import prepare_config
+text = open("/tmp/install/my_robot/share/my_robot/rviz/asv.rviz").read()
+open("$RVIZ_CONFIG", "w").write(prepare_config(text, "$FIELD", "${VIEW:-top}"))
+PY
 Xvfb :79 -screen 0 1600x1000x24 +extension GLX >/dev/null 2>&1 &
 sleep 1
 ros2 launch my_robot asv_gazebo.launch.py field:=$FIELD controller_params:=/tmp/controller_params.yaml >/tmp/launch.log 2>&1 &

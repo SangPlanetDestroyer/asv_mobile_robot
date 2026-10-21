@@ -1,6 +1,8 @@
 SHELL := /bin/zsh
 # Lapangan arena: left (default) atau right (cermin), mis. make rviz FIELD=right
 FIELD ?= left
+# Tampilan awal RViz: top (2D, default), orbit (3D seluruh lapangan), follow (3D mengikuti robot)
+VIEW ?= top
 .DEFAULT_GOAL := help
 
 .PHONY: help build test headless gazebo-gui rviz motion-test-gui python-gui field \
@@ -17,7 +19,7 @@ help:
 	  '  make motion-test-gui Jalankan loop tes gerak di Gazebo + dashboard' \
 	  '  make python-gui  Jalankan dashboard monitor Python (Tkinter)' \
 	  '  make field       Jalankan world lapangan tanpa robot' \
-	  '  (headless, gazebo-gui, rviz menerima FIELD=right untuk lapangan kanan)' \
+	  '  (headless, gazebo-gui, rviz menerima FIELD=right; rviz juga VIEW=orbit|follow untuk tampilan 3D)' \
 	  '' \
 	  'Lab simulasi (Docker, merekam + menganalisis otomatis, lihat sim_lab/README.md):' \
 	  '  make lab-build                       Build image lab (sekali)' \
@@ -40,7 +42,7 @@ gazebo-gui:
 	./scripts/run_asv_robot.zsh gui:=true field:=$(FIELD)
 
 rviz:
-	./scripts/run_asv_robot.zsh gui:=true rviz:=true field:=$(FIELD)
+	./scripts/run_asv_robot.zsh gui:=true rviz:=true field:=$(FIELD) view:=$(VIEW)
 
 motion-test-gui:
 	./scripts/run_asv_robot.zsh gui:=true enable_mission_controller:=false enable_motion_test:=true

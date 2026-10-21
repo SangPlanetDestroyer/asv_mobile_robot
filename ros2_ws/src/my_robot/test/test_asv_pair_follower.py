@@ -6,7 +6,9 @@ from asv_pair_follower import (
     PairFollower,
     gate_center,
     gate_pre_approach,
-    guidance_to_gate,
+    gate_guidance,
+    gate_path,
+    polyline_carrot,
     pair_aim_error,
     pair_midpoint,
     pair_is_ordered,
@@ -318,30 +320,21 @@ class PairFollowerTests(unittest.TestCase):
         self.assertGreater(max(extremes), 1.6)
         self.assertLess(min(extremes), -1.6)
 
-    def test_guidance_goes_to_the_pre_approach_point_then_faces_the_gate(self):
-        gate = {"red": (-0.9, 10.0), "green": (0.9, 10.0), "direction": (0.0, 1.0)}
-        error, distance, stage = guidance_to_gate(gate, (0.0, 0.0), math.pi / 2, "approach")
-        self.assertEqual(stage, "approach")
-        self.assertAlmostEqual(distance, 6.0)  # pre-approach point is 4 m before the center
-        self.assertAlmostEqual(error, 0.0)
-
-        # target to the left of the heading -> positive error
-        error, _, _ = guidance_to_gate(gate, (3.0, 0.0), math.pi / 2, "approach")
-        self.assertGreater(error, 0.0)
-
-        error, distance, stage = guidance_to_gate(gate, (0.2, 5.8), math.pi / 2, "approach")
-        self.assertEqual(stage, "face")
-        self.assertAlmostEqual(distance, 4.2, delta=0.05)
-
-    def test_guided_search_turns_in_place_then_drives_toward_the_target(self):
+    def test_guided_search_arcs_instead_of_pivoting_unless_the_target_is_behind(self):
         follower = PairFollower()
-        linear, angular = follower.update(1.0, [], 1.0, guide=(1.0, 6.0))
-        self.assertEqual(linear, 0.0)
+        straight, _ = follower.update(1.0, [], 1.0, guide=(0.0, 6.0))
+        linear, angular = follower.update(1.05, [], 1.05, guide=(1.0, 6.0))
+        self.assertGreater(linear, 0.0)  # target 57 deg to the left: moves while turning
+        self.assertLess(linear, straight)  # but slower
         self.assertGreater(angular, 0.0)
 
-        linear, angular = follower.update(1.05, [], 1.05, guide=(-0.1, 6.0))
+        linear, angular = follower.update(1.1, [], 1.1, guide=(-0.4, 6.0))
         self.assertGreater(linear, 0.0)
         self.assertLess(angular, 0.0)
+
+        linear, angular = follower.update(1.15, [], 1.15, guide=(2.0, 6.0))
+        self.assertEqual(linear, 0.0)  # target behind the robot: turn on the spot
+        self.assertGreater(angular, 0.0)
 
     def test_visible_lone_ball_takes_priority_over_route_guidance(self):
         follower = PairFollower()
@@ -372,6 +365,38 @@ class PairFollowerTests(unittest.TestCase):
         self.assertEqual(gate_pre_approach(gate, 4.0), (0.0, 6.1))
         west = {"red": (-12.0, 7.0), "green": (-12.0, 8.8), "direction": (-1.0, 0.0)}
         self.assertEqual(gate_pre_approach(west, 4.0), (-8.0, 7.9))
+
+    def test_polyline_carrot_walks_the_lookahead_along_the_corners(self):
+        path = [(0.0, 0.0), (0.0, 1.0), (2.0, 1.0)]
+        self.assertEqual(polyline_carrot(path, 0.5), (0.0, 0.5))
+        carrot = polyline_carrot(path, 2.0)  # 1 m up, then 1 m along the second leg
+        self.assertAlmostEqual(carrot[0], 1.0)
+        self.assertAlmostEqual(carrot[1], 1.0)
+        self.assertEqual(polyline_carrot(path, 10.0), (2.0, 1.0))  # end of the path
+
+    def test_gate_path_arrives_square_and_never_turns_back(self):
+        gate = {"red": (-0.9, 10.0), "green": (0.9, 10.0), "direction": (0.0, 1.0)}
+        from_the_side = gate_path(gate, (8.0, 2.0))
+        self.assertEqual(from_the_side[0], (8.0, 2.0))
+        self.assertEqual(from_the_side[-1], (0.0, 10.0))
+        entry, pre_approach = from_the_side[1], from_the_side[2]
+        self.assertEqual(pre_approach, (0.0, 6.0))  # 4 m before the center
+        self.assertEqual(entry, (0.0, 4.0))  # 2 m further back on the same line
+
+        past_the_entry = gate_path(gate, (1.0, 5.0))
+        self.assertEqual(past_the_entry[1], (0.0, 6.0))
+        on_the_line = gate_path(gate, (0.3, 7.0))
+        self.assertEqual(on_the_line, [(0.3, 7.0), (0.0, 10.0)])
+
+    def test_gate_guidance_rounds_the_corner_for_a_target_to_the_side(self):
+        gate = {"red": (-0.9, 10.0), "green": (0.9, 10.0), "direction": (0.0, 1.0)}
+        # robot far to the east and south of the line start, heading west; the line runs north
+        error, distance = gate_guidance(gate, (8.0, 2.0), math.pi)
+        self.assertLess(abs(error), 1.2)  # no turn on the spot needed
+        self.assertAlmostEqual(distance, 1.8)
+        # lined up with the line: aim straight at the center
+        error, _ = gate_guidance(gate, (0.0, 6.0), math.pi / 2)
+        self.assertAlmostEqual(error, 0.0)
 
 
 if __name__ == "__main__":

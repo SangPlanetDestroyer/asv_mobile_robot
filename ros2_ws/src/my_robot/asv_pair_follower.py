@@ -56,22 +56,58 @@ def gate_pre_approach(gate, distance):
     )
 
 
-def guidance_to_gate(gate, position, heading, stage, approach_distance=4.0, arrive_radius=0.6):
-    """Heading error and distance toward the next gate, for search when no pair is in view.
+def polyline_carrot(points, lookahead):
+    """The point `lookahead` meters ahead along a polyline whose first point is the robot.
 
-    stage "approach": go to the pre-approach point, approach_distance before the gate center
-    along its travel direction. Once there ("face"), turn toward the gate center and creep to
-    it so the vision pair comes into view square to the gate. Positive error = target on the
-    left (counter-clockwise). Returns (error, distance, stage).
+    Chasing it (pure pursuit) rounds every corner of the polyline with a radius of roughly the
+    lookahead instead of driving to the corner and turning on the spot.
+    """
+    remaining = lookahead
+    for start, end in zip(points, points[1:]):
+        length = math.dist(start, end)
+        if length > 0.0 and length >= remaining:
+            ratio = remaining / length
+            return (
+                start[0] + ratio * (end[0] - start[0]),
+                start[1] + ratio * (end[1] - start[1]),
+            )
+        remaining -= length
+    return points[-1]
+
+
+def gate_path(gate, position, approach_distance=4.0, entry_extension=2.0):
+    """Polyline from the robot to a gate's center that arrives square to the gate.
+
+    Normally robot -> entry -> pre-approach -> center, where the entry point lies
+    `entry_extension` before the pre-approach point on the gate's own center line. Coming from the
+    side, the corner at the entry gets rounded and the robot reaches the pre-approach point already
+    heading along the gate. When the robot is already on the line (before the center but past the
+    entry or the pre-approach point) the earlier points are skipped so it never turns back.
     """
     center = gate_center(gate)
+    direction = gate["direction"]
     pre_approach = gate_pre_approach(gate, approach_distance)
-    if stage == "approach" and math.dist(position, pre_approach) <= arrive_radius:
-        stage = "face"
-    target = pre_approach if stage == "approach" else center
-    bearing = math.atan2(target[1] - position[1], target[0] - position[0])
+    entry = gate_pre_approach(gate, approach_distance + entry_extension)
+    along = (position[0] - center[0]) * direction[0] + (position[1] - center[1]) * direction[1]
+    if along >= -approach_distance - 0.3:
+        return [position, center]
+    if along >= -approach_distance - entry_extension:
+        return [position, pre_approach, center]
+    return [position, entry, pre_approach, center]
+
+
+def gate_guidance(
+    gate, position, heading, approach_distance=4.0, entry_extension=2.0, lookahead=1.8
+):
+    """(heading error, distance to the carrot) toward a gate along a smooth path.
+
+    Used for search when no pair is in view. Positive error = carrot to the left.
+    """
+    path = gate_path(gate, position, approach_distance, entry_extension)
+    carrot = polyline_carrot(path, lookahead)
+    bearing = math.atan2(carrot[1] - position[1], carrot[0] - position[0])
     error = math.atan2(math.sin(bearing - heading), math.cos(bearing - heading))
-    return error, math.dist(position, target), stage
+    return error, math.dist(position, carrot)
 
 
 def fresh_colors(measurement_time, now, stale_after):
@@ -328,11 +364,12 @@ class PairFollower:
             return 0.0, turn
 
         if self.guide is not None:
-            # Opt-in route hint: head for the next gate until its pair comes into view.
+            # Opt-in route hint: follow the smooth path toward the next gate until its pair is in
+            # view. Slow down and arc in the turns; only a target behind the robot is a pivot.
             error, distance = self.guide
-            if abs(error) > 0.5:
+            if abs(error) > 1.5:
                 return 0.0, clamp(1.2 * error, -self.search_turn_speed, self.search_turn_speed)
-            speed = self.cruise_speed * (0.8 if distance > 1.5 else 0.5)
+            speed = self.cruise_speed * 0.8 * clamp(1.0 - abs(error) / 1.6, 0.35, 1.0)
             return speed, clamp(1.6 * error, -self.search_turn_speed, self.search_turn_speed)
 
         if self.search_sweeping:

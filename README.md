@@ -236,6 +236,14 @@ kandidat bola warna. Jalankan `make python-gui` di terminal kedua setelah
 simulasi robot berjalan agar topiknya tersedia. Dashboard ini hanya untuk
 monitoring dan tidak mengirim perintah gerak.
 
+Di bawah kamera robot, dashboard punya dua section foto: **G11 Box biru (bawah permukaan)**
+dan **G12 Box hijau (permukaan)**. Foto terakhir tiap box tampil bersama keterangan jam
+pengambilan, apakah box terlihat, dan jaraknya; sebelum foto diambil tertulis "menunggu foto".
+Node vision menerbitkan foto (sudah diberi kotak dan jarak) sebagai gambar ROS di
+`/asv/imaging/underwater_blue` dan `/asv/imaging/surface_green` serta rekamannya (JSON) di
+`.../info`, keduanya dengan QoS transient-local, sehingga dashboard yang dibuka setelah foto
+diambil, bahkan di komputer lain, tetap menampilkannya tanpa membaca file.
+
 `make motion-test-gui` menjalankan Gazebo tanpa mission controller dan
 mengulang tes maju, mundur, putar kiri, lalu putar kanan. Setiap gerak
 berlangsung 1 detik pada kecepatan 0,15 m/s atau 0,3 rad/s, dengan jeda

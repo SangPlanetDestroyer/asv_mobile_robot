@@ -15,6 +15,7 @@ setup(
         "asv_monitor_gui",
         "asv_motion_test",
         "asv_pair_follower",
+        "asv_dead_reckoning",
         "asv_vision",
     ],
     data_files=[

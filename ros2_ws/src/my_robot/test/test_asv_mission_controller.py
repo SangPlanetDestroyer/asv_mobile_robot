@@ -73,7 +73,13 @@ class DriveCommandTests(unittest.TestCase):
         controller.position = (0.0, 0.0)
         controller.heading = 0.0
         controller.last_vision_time = 0.9
-        controller.pair_follower = SimpleNamespace(update=Mock(return_value=(0.3, 0.0)))
+        controller.pair_follower = SimpleNamespace(
+            update=Mock(return_value=(0.3, 0.0)),
+            mode=SimpleNamespace(value="SEARCH"),
+            last_range=None,
+            error=0.0,
+        )
+        controller.get_logger = Mock()
         controller.cmd_pub = Mock()
         command = SimpleNamespace(
             linear=SimpleNamespace(x=0.0),
@@ -84,7 +90,7 @@ class DriveCommandTests(unittest.TestCase):
             controller.run_state(1.0)
 
         controller.pair_follower.update.assert_called_once_with(
-            1.0, [], 0.9, heading=0.0, unmatched_color=None
+            1.0, [], 0.9, heading=0.0, guide=None, unmatched_color=None
         )
         self.assertEqual(command.linear.x, 0.3)
 
@@ -109,8 +115,12 @@ class DriveCommandTests(unittest.TestCase):
         controller.heading = 0.0
         controller.last_vision_time = 0.95
         controller.pair_follower = SimpleNamespace(
-            update=Mock(return_value=(0.5, -0.2))
+            update=Mock(return_value=(0.5, -0.2)),
+            mode=SimpleNamespace(value="TRACK"),
+            last_range=2.0,
+            error=0.1,
         )
+        controller.get_logger = Mock()
         controller.cmd_pub = Mock()
         command = SimpleNamespace(
             linear=SimpleNamespace(x=0.0),
@@ -121,11 +131,67 @@ class DriveCommandTests(unittest.TestCase):
             controller.follow_visual_pair(1.0)
 
         controller.pair_follower.update.assert_called_once_with(
-            1.0, pairs, 0.95, heading=0.0, unmatched_color=None
+            1.0, pairs, 0.95, heading=0.0, guide=None, unmatched_color=None
         )
         controller.cmd_pub.publish.assert_called_once_with(command)
         self.assertEqual(command.linear.x, 0.5)
         self.assertEqual(command.angular.z, -0.2)
+
+    def test_follow_mode_changes_are_logged_once(self):
+        controller = AsvMissionController.__new__(AsvMissionController)
+        controller.position = (1.0, 2.0)
+        controller.heading = 0.5
+        controller.get_logger = Mock()
+        controller.pair_follower = SimpleNamespace(
+            mode=SimpleNamespace(value="TRACK"), last_range=1.6, error=0.02
+        )
+
+        controller._log_follow_mode_change()
+        controller._log_follow_mode_change()
+        controller.pair_follower.mode = SimpleNamespace(value="COAST")
+        controller._log_follow_mode_change()
+
+        messages = [call.args[0] for call in controller.get_logger().info.call_args_list]
+        self.assertEqual(len(messages), 2)
+        self.assertIn("None -> TRACK", messages[0])
+        self.assertIn("TRACK -> COAST", messages[1])
+
+    def test_route_progress_advances_when_the_robot_is_past_the_gate_plane(self):
+        route = (
+            {"id": "A", "red": (-0.9, 0.0), "green": (0.9, 0.0), "direction": (0.0, 1.0)},
+            {"id": "B", "red": (-0.9, 5.0), "green": (0.9, 5.0), "direction": (0.0, 1.0)},
+            {"id": "C", "red": (-0.9, 10.0), "green": (0.9, 10.0), "direction": (0.0, 1.0)},
+        )
+        controller = AsvMissionController.__new__(AsvMissionController)
+        controller.route = route
+        controller.route_next = 0
+        controller.route_stage = "face"
+        controller.route_pass_margin = 0.3
+        controller.route_pass_lateral = 2.5
+        controller.get_logger = Mock()
+
+        controller.position = (0.1, -0.5)  # before the plane: nothing happens
+        controller._update_route_progress()
+        self.assertEqual(controller.route_next, 0)
+
+        controller.position = (0.1, 0.5)  # past A
+        controller._update_route_progress()
+        self.assertEqual(controller.route_next, 1)
+        self.assertEqual(controller.route_stage, "approach")
+
+        controller.position = (4.0, 5.6)  # past B's plane but 4 m to the side: not through B
+        controller._update_route_progress()
+        self.assertEqual(controller.route_next, 1)
+
+        controller.position = (0.0, 10.5)  # skipped ahead: advances through B and C
+        controller._update_route_progress()
+        self.assertEqual(controller.route_next, 3)
+
+    def test_route_guide_is_off_by_default(self):
+        controller = AsvMissionController.__new__(AsvMissionController)
+        controller.route_guidance = False
+        controller.position = (0.0, 0.0)
+        self.assertIsNone(controller._route_guide())
 
     def test_reverse_heading_tie_always_prefers_left(self):
         self.assertEqual(normalize_angle_prefer_left(math.pi - 0.04), math.pi)

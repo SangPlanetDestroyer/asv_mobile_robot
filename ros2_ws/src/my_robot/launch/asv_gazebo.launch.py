@@ -129,13 +129,24 @@ def generate_launch_description():
         condition=IfCondition(enable_motion_test),
     )
 
-    vision_node = Node(
-        package=package_name,
-        executable="asv_vision",
-        name="asv_vision",
-        output="screen",
-        parameters=[{"use_sim_time": True}],
-    )
+    vision_params = LaunchConfiguration("vision_params")
+
+    def vision_action(context):
+        parameter_sets = [{"use_sim_time": True}]
+        params_file = vision_params.perform(context)
+        if params_file:
+            parameter_sets.append(params_file)
+        return [
+            Node(
+                package=package_name,
+                executable="asv_vision",
+                name="asv_vision",
+                output="screen",
+                parameters=parameter_sets,
+            )
+        ]
+
+    vision_node = OpaqueFunction(function=vision_action)
 
     bridges = [
         ("clock_bridge", "/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock"),
@@ -182,6 +193,7 @@ def generate_launch_description():
             DeclareLaunchArgument("spawn_y", default_value="-11.0"),
             DeclareLaunchArgument("spawn_yaw", default_value="1.5708"),
             DeclareLaunchArgument("controller_params", default_value=""),
+            DeclareLaunchArgument("vision_params", default_value=""),
             DeclareLaunchArgument("enable_mission_controller", default_value="true"),
             DeclareLaunchArgument("enable_motion_test", default_value="false"),
             DeclareLaunchArgument("gui", default_value="false"),

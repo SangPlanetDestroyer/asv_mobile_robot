@@ -9,11 +9,13 @@ from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from sensor_msgs.msg import Image
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import Image, Imu
 from std_msgs.msg import String
 
-from asv_gate_checkpoint import GateCheckpointTracker, GateState
-from asv_pair_follower import PairFollower
+from asv_gate_checkpoint import LEFT_LANE_GATES, GateCheckpointTracker, GateState
+from asv_pair_follower import PairFollower, guidance_to_gate
+from asv_dead_reckoning import ImuDeadReckoner
 
 
 class MissionState(Enum):
@@ -243,6 +245,11 @@ class AsvMissionController(Node):
         self.declare_parameter("max_angular_speed", 1.2)
         self.declare_parameter("pair_steering_gain", 1.6)
         self.declare_parameter("pair_pass_range", 2.4)
+        self.declare_parameter("route_guidance", False)
+        self.declare_parameter("use_imu_heading", False)
+        self.declare_parameter("route_approach_distance", 4.0)
+        self.declare_parameter("route_pass_margin", 0.3)
+        self.declare_parameter("route_pass_lateral", 2.5)
         self.declare_parameter("pair_exit_clearance", -0.1)
         self.declare_parameter("search_turn_direction", 1.0)
         self.declare_parameter("turn_in_place_threshold", 0.35)
@@ -278,6 +285,13 @@ class AsvMissionController(Node):
             expected_gate_count=self.get_parameter("expected_gate_count").value
         )
 
+        self.use_imu_heading = (
+            bool(self.get_parameter("use_imu_heading").value)
+            or bool(self.get_parameter("route_guidance").value)
+        )
+        self.imu_yaw = None
+        self.imu_yaw_origin = None
+        self.dead_reckoner = ImuDeadReckoner(*self.spawn_pose)
         self.state = MissionState.WAIT_FOR_SENSORS
         self.position = None
         self.heading = 0.0
@@ -303,6 +317,13 @@ class AsvMissionController(Node):
             exit_clearance=self.get_parameter("pair_exit_clearance").value,
             search_turn_direction=self.get_parameter("search_turn_direction").value,
         )
+        self.route_guidance = bool(self.get_parameter("route_guidance").value)
+        self.route_approach_distance = self.get_parameter("route_approach_distance").value
+        self.route = tuple(LEFT_LANE_GATES[: self.gate_tracker.expected_gate_count])
+        self.route_pass_margin = self.get_parameter("route_pass_margin").value
+        self.route_pass_lateral = self.get_parameter("route_pass_lateral").value
+        self.route_next = 0
+        self.route_stage = "approach"
         self.search_scan_direction = 1
         self.search_scanning = False
         self.search_scan_gate_index = 0
@@ -315,6 +336,7 @@ class AsvMissionController(Node):
         self.gate_debug_pub = self.create_publisher(String, "/asv/gate_debug", 10)
         self.create_subscription(Odometry, "/odom", self.odom_callback, 10)
         self.create_subscription(Image, "/camera/image_raw", self.image_callback, 10)
+        self.create_subscription(Imu, "/imu", self.imu_callback, qos_profile_sensor_data)
         self.create_subscription(String, "/asv/vision/detections", self.vision_callback, 10)
         self.timer = self.create_timer(0.05, self.control_callback)
 
@@ -346,18 +368,39 @@ class AsvMissionController(Node):
             self.odom_origin = odom_position
             self.odom_heading_origin = odom_heading
 
-        local_x = odom_position[0] - self.odom_origin[0]
-        local_y = odom_position[1] - self.odom_origin[1]
-        spawn_x, spawn_y, spawn_heading = self.spawn_pose
-        self.position = (
-            spawn_x + math.cos(spawn_heading) * local_x - math.sin(spawn_heading) * local_y,
-            spawn_y + math.sin(spawn_heading) * local_x + math.cos(spawn_heading) * local_y,
-        )
-        self.heading = normalize_angle(
-            spawn_heading + odom_heading - self.odom_heading_origin
-        )
+        if self.use_imu_heading and self.imu_yaw is not None:
+            self.position, self.heading = self.dead_reckoner.update(
+                odom_position[0] - self.odom_origin[0],
+                odom_position[1] - self.odom_origin[1],
+                normalize_angle(odom_heading - self.odom_heading_origin),
+                self.imu_yaw,
+            )
+        else:
+            local_x = odom_position[0] - self.odom_origin[0]
+            local_y = odom_position[1] - self.odom_origin[1]
+            spawn_x, spawn_y, spawn_heading = self.spawn_pose
+            self.position = (
+                spawn_x + math.cos(spawn_heading) * local_x - math.sin(spawn_heading) * local_y,
+                spawn_y + math.sin(spawn_heading) * local_x + math.cos(spawn_heading) * local_y,
+            )
+            self.heading = normalize_angle(
+                spawn_heading + odom_heading - self.odom_heading_origin
+            )
+            if self.use_imu_heading:
+                # IMU not heard yet: keep the dead reckoner on the same pose until it is
+                self.dead_reckoner = ImuDeadReckoner(*self.position, self.heading)
         self.angular_velocity = message.twist.twist.angular.z
         self.last_odom_time = self.now()
+
+    def imu_callback(self, message):
+        q = message.orientation
+        yaw = math.atan2(
+            2.0 * (q.w * q.z + q.x * q.y),
+            1.0 - 2.0 * (q.y * q.y + q.z * q.z),
+        )
+        if self.imu_yaw_origin is None:
+            self.imu_yaw_origin = yaw
+        self.imu_yaw = normalize_angle(yaw - self.imu_yaw_origin)
 
     def image_callback(self, _message):
         self.last_image_time = self.now()
@@ -470,14 +513,79 @@ class AsvMissionController(Node):
             candidates,
             self.last_vision_time,
             heading=self.heading,
+            guide=self._route_guide(),
             unmatched_color=self.gate_tracker.nearest_unmatched_color(
                 self.vision_detections
             ),
         )
+        self._log_follow_mode_change()
+        if (
+            getattr(self, "route_guidance", False)
+            and self.route_next >= len(self.route)
+            and self.pair_follower.mode.value == "SEARCH"
+        ):
+            self.get_logger().info("Route guidance: last gate passed, stopping")
+            self.set_state(MissionState.FINISHED, current_time)
+            self.publish_stop()
+            return
         command = Twist()
         command.linear.x = linear_speed
         command.angular.z = angular_speed
         self.cmd_pub.publish(command)
+
+    def _route_guide(self):
+        """Opt-in hint for the search mode: where the next gate is, from the course map.
+
+        Vision still does all centering; this only decides where to look when no pair is visible.
+        """
+        if not getattr(self, "route_guidance", False) or self.position is None:
+            return None
+        self._update_route_progress()
+        if self.route_next >= len(self.route):
+            return None
+        error, distance, self.route_stage = guidance_to_gate(
+            self.route[self.route_next],
+            self.position,
+            self.heading,
+            self.route_stage,
+            self.route_approach_distance,
+        )
+        return error, distance
+
+    def _update_route_progress(self):
+        """Advance the route target once the robot is past a gate's plane, near its center.
+
+        Position only (odometry); the pair follower still does the centering. A gate that was
+        passed without noticing (several planes crossed at once) is skipped over.
+        """
+        while self.route_next < len(self.route):
+            gate = self.route[self.route_next]
+            center = GateCheckpointTracker.gate_center(gate)
+            direction_x, direction_y = gate["direction"]
+            delta_x = self.position[0] - center[0]
+            delta_y = self.position[1] - center[1]
+            progress = delta_x * direction_x + delta_y * direction_y
+            lateral = abs(delta_x * -direction_y + delta_y * direction_x)
+            if progress < self.route_pass_margin or lateral > self.route_pass_lateral:
+                return
+            self.route_next += 1
+            self.route_stage = "approach"
+            self.get_logger().info(
+                f"Route guidance: past {gate['id']}, next target index {self.route_next}"
+            )
+
+    def _log_follow_mode_change(self):
+        mode = self.pair_follower.mode.value
+        previous = getattr(self, "_logged_follow_mode", None)
+        if mode == previous:
+            return
+        self._logged_follow_mode = mode
+        position = self.position if self.position is not None else (float("nan"),) * 2
+        self.get_logger().info(
+            f"Follow mode: {previous} -> {mode} "
+            f"(x={position[0]:.2f} y={position[1]:.2f} heading={self.heading:.2f} "
+            f"last_range={self.pair_follower.last_range} error={self.pair_follower.error:.3f})"
+        )
 
     def follow_target(self, target):
         distance = self.distance_to(target)

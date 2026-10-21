@@ -13,7 +13,10 @@ from std_msgs.msg import String
 
 
 COLOR_HSV_RANGES = {
-    "red": [((0, 55, 40), (15, 255, 255)), ((165, 55, 40), (179, 255, 255))],
+    # The red balls sit at hue 0-3 in every lighting. The brown walls are hue 14-15 (sat ~165), so
+    # the upper hue must stay clear of them: with 15 the wall behind a green ball leaves a round
+    # hole in the mask and Hough reports a phantom red ball exactly where the green ball is.
+    "red": [((0, 55, 40), (8, 255, 255)), ((170, 55, 40), (179, 255, 255))],
     "green": [((35, 70, 50), (90, 255, 255))],
     "blue": [((90, 70, 50), (135, 255, 255))],
 }

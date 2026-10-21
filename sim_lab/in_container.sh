@@ -28,16 +28,32 @@ if [ -n "${PARAMS:-}" ]; then
     python3 - <<PY
 import sys
 pairs = [item.split("=", 1) for item in """${PARAMS}""".split(",") if item]
-lines = ["asv_mission_controller:", "  ros__parameters:"] + [f"    {k}: {v}" for k, v in pairs]
+import re
+def typed(k, v):  # integer-looking values must be doubles, ROS rejects int overrides of double parameters
+    return v if k == "expected_gate_count" or not re.fullmatch(r"-?\d+", v) else v + ".0"
+lines = ["asv_mission_controller:", "  ros__parameters:"] + [f"    {k}: {typed(k, v)}" for k, v in pairs]
 open("/tmp/controller_params.yaml", "w").write("\n".join(lines) + "\n")
 PY
     cp /tmp/controller_params.yaml "$OUT/controller_params.yaml"
     CONTROLLER_PARAMS=/tmp/controller_params.yaml
 fi
+VISION_PARAMS_FILE=""
+if [ -n "${VISION_PARAMS:-}" ]; then
+    python3 - <<PY
+pairs = [item.split("=", 1) for item in """${VISION_PARAMS}""".split(",") if item]
+import re
+lines = ["asv_vision:", "  ros__parameters:"] + [
+    f"    {k}: {v + '.0' if re.fullmatch(r'-?\\d+', v) else v}" for k, v in pairs
+]
+open("/tmp/vision_params.yaml", "w").write("\n".join(lines) + "\n")
+PY
+    cp /tmp/vision_params.yaml "$OUT/vision_params.yaml"
+    VISION_PARAMS_FILE=/tmp/vision_params.yaml
+fi
 CONTROLLER=true
 [ "${SCENARIO:-course}" = "plant" ] && CONTROLLER=false
 ros2 launch my_robot asv_gazebo.launch.py spawn_x:=${SPAWN_X} spawn_y:=${SPAWN_Y} spawn_yaw:=${SPAWN_YAW} \
-    enable_mission_controller:=${CONTROLLER} ${CONTROLLER_PARAMS:+controller_params:=$CONTROLLER_PARAMS} >"$OUT/launch.log" 2>&1 &
+    enable_mission_controller:=${CONTROLLER} ${CONTROLLER_PARAMS:+controller_params:=$CONTROLLER_PARAMS} ${VISION_PARAMS_FILE:+vision_params:=$VISION_PARAMS_FILE} >"$OUT/launch.log" 2>&1 &
 LAUNCH_PID=$!
 
 READY=0
@@ -52,7 +68,7 @@ if [ "${SCENARIO:-course}" = "plant" ]; then
     python3 /ws/sim_lab/plant_test.py >"$OUT/plant_test.log" 2>&1 &
     python3 /ws/sim_lab/recorder.py --out "$OUT" --duration "${DURATION}" >"$OUT/recorder.log" 2>&1
 else
-    python3 /ws/sim_lab/recorder.py --out "$OUT" --duration "${DURATION}" --stop-on-finish \
+    python3 /ws/sim_lab/recorder.py --out "$OUT" --duration "${DURATION}" --stop-on-finish ${STREAM_PORT:+--stream-port "$STREAM_PORT"} \
         >"$OUT/recorder.log" 2>&1
 fi
 kill -INT $LAUNCH_PID 2>/dev/null; sleep 2; kill -9 $LAUNCH_PID 2>/dev/null

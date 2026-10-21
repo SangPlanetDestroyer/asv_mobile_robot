@@ -127,9 +127,32 @@ error kontrol tersedia di `/asv/monitoring` sebagai `follow_mode` dan
 `pair_pass_range`, `pair_exit_clearance`, `search_turn_direction`,
 `cruise_speed`, dan `max_angular_speed`.
 
-Batasan: jarak antar-segmen lintasan (G03 ke G04 dan G07 ke G08, sekitar
-9-10 m) melebihi batas deteksi 5 m, sehingga pencarian murni visual belum
-menjembatani tikungan tersebut.
+Jarak antar-segmen lintasan (G03 ke G04 dan G07 ke G08, sekitar 9-10 m)
+melebihi batas deteksi 5 m, sehingga pencarian murni visual berhenti di ujung
+segmen. Menaikkan `max_ball_range_m` ke 12 m justru memperburuk (robot mengikuti
+gate yang jauh dan melewati gate berikutnya). Untuk menjalankan seluruh lintasan
+tersedia opsi `route_guidance:=true` (default mati, kontrol tetap murni visual):
+
+- Peta gate G01-G10 hanya dipakai saat tidak ada pasangan terlihat. Robot menuju
+  titik 4 m sebelum gate berikutnya, menghadap tengah gate, lalu vision mengambil
+  alih seperti biasa. Target maju ketika robot (odometri) melewati bidang gate
+  (`route_pass_margin` 0,3 m, `route_pass_lateral` 2,5 m). Setelah gate terakhir
+  robot berhenti (`FINISHED`).
+- Opsi ini memakai heading dari orientasi IMU (`use_imu_heading`, otomatis aktif
+  bersama `route_guidance`) dan jarak dari odometri roda. Heading odometri roda
+  menyimpang 0,2-0,3 rad dan posisi sampai beberapa meter setelah sapuan putar
+  di tempat, sehingga progres rute macet dan geofence bisa salah memicu.
+- Di simulasi: 6 dari 6 run lintasan penuh lulus 10/10 gate (offset maksimum
+  0,13-0,26 m, tanpa sentuhan bola, selesai dalam sekitar 110 detik simulasi).
+
+Cara menjalankan: `ros2 launch my_robot asv_gazebo.launch.py` lalu atur parameter
+controller `route_guidance:=true`, atau di lab
+`make lab-run NAME=x ARGS="--duration 260 --params route_guidance=true"`.
+
+Rentang warna merah dipersempit ke hue 0-8 dan 170-179: dinding coklat (hue 14-15)
+sebelumnya ikut masuk mask merah, dan lubang bundar di dinding di belakang bola
+hijau terdeteksi sebagai bola merah palsu persis di posisi bola hijau. Follower
+juga menolak pasangan yang lebar lateralnya di luar 0,9-3,2 m (lebar gate 1,8 m).
 
 Lab simulasi headless dengan kamera atas dan analisis otomatis tersedia di
 `sim_lab/` (lihat `sim_lab/README.md`).

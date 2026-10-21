@@ -9,6 +9,12 @@ Runs inside the ROS container next to the simulation. Output goes to --out:
   top_calib.png    first overhead frame with world ball positions drawn (mapping check)
   robot_cam/*.png  periodic robot camera frames
   meta.json        run settings and real-time factor
+
+With --stream-port the recorder also serves a live view over HTTP (MJPEG):
+  /               page with both cameras and live status
+  /top.mjpg       overhead camera with trail, gates and controller mode
+  /robot.mjpg     robot camera with HUD
+  /status.json    time, pose, mode, command and gates passed so far
 """
 
 import argparse
@@ -17,7 +23,9 @@ import json
 import math
 import os
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import cv2
@@ -26,19 +34,20 @@ import rclpy
 from geometry_msgs.msg import Twist
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import Image, Imu
 from std_msgs.msg import String
 from gz.msgs10.pose_v_pb2 import Pose_V
 from gz.transport13 import Node as GzNode
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import field  # noqa: E402
+from analyze import segment_intersection  # noqa: E402
 
 ROBOT_NAME = "asv_mobile_robot"
 SAMPLE_PERIOD = 0.05
 CSV_COLUMNS = [
     "t", "x", "y", "yaw", "cmd_v", "cmd_w", "mode", "pair_error", "mission_state",
-    "gate_event", "n_red", "n_green", "vision_age",
+    "gate_event", "n_red", "n_green", "vision_age", "est_x", "est_y", "est_yaw", "imu_yaw",
 ]
 
 
@@ -53,8 +62,85 @@ def image_to_bgr(message):
     return cv2.cvtColor(array, cv2.COLOR_RGB2BGR) if message.encoding == "rgb8" else array.copy()
 
 
+PAGE = """<!doctype html><meta charset="utf-8"><title>ASV lab live</title>
+<style>
+body{margin:0;background:#111;color:#ddd;font:14px/1.4 system-ui,sans-serif}
+header{padding:8px 14px;background:#1b1b1b;display:flex;gap:24px;flex-wrap:wrap}
+#views{display:flex;gap:8px;padding:8px;flex-wrap:wrap;align-items:flex-start}
+img{background:#000;max-width:100%}
+#top{height:min(88vh,860px)} #robot{width:min(46vw,640px)}
+b{color:#fff} .ok{color:#6c6} .bad{color:#e66}
+</style>
+<header>
+ <span>t <b id=t>-</b> s</span><span>mode <b id=mode>-</b></span><span>state <b id=state>-</b></span>
+ <span>cmd v <b id=v>-</b> w <b id=w>-</b></span><span>pose <b id=pose>-</b></span>
+ <span>gates <b id=gates>-</b></span>
+</header>
+<div id=views><img id=top src="/top.mjpg"><div><img id=robot src="/robot.mjpg"><pre id=log></pre></div></div>
+<script>
+async function tick(){try{const s=await (await fetch('/status.json')).json();
+for(const k of ['t','mode','state','v','w','pose'])document.getElementById(k).textContent=s[k];
+document.getElementById('gates').textContent=s.gates_text;
+document.getElementById('log').textContent=s.gate_lines.join('\\n');}catch(e){}
+setTimeout(tick,500)}tick();
+</script>"""
+
+
+class StreamServer:
+    """Serves the recorder's live frames; each client gets its own loop."""
+
+    def __init__(self, recorder, port, bind):
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):  # noqa: N802
+                if self.path in ("/", "/index.html"):
+                    self._send(200, "text/html; charset=utf-8", PAGE.encode())
+                elif self.path.startswith("/status.json"):
+                    self._send(200, "application/json", json.dumps(recorder.status_snapshot()).encode())
+                elif self.path.startswith("/top.mjpg"):
+                    self._mjpeg(recorder.top_jpeg, 0.1)
+                elif self.path.startswith("/robot.mjpg"):
+                    self._mjpeg(recorder.robot_jpeg, 0.1)
+                else:
+                    self._send(404, "text/plain", b"not found")
+
+            def _send(self, code, content_type, body):
+                self.send_response(code)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _mjpeg(self, producer, period):
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    while not recorder.done:
+                        frame = producer()
+                        if frame is not None:
+                            self.wfile.write(
+                                b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                                + str(len(frame)).encode() + b"\r\n\r\n" + frame + b"\r\n"
+                            )
+                        time.sleep(period)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        self.httpd = ThreadingHTTPServer((bind, port), Handler)
+        self.httpd.daemon_threads = True
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+
 class Recorder(Node):
-    def __init__(self, out_dir, duration, stop_on_finish):
+    def __init__(self, out_dir, duration, stop_on_finish, stream_port=None, stream_bind="0.0.0.0"):
         super().__init__("sim_lab_recorder", parameter_overrides=[
             rclpy.parameter.Parameter("use_sim_time", rclpy.Parameter.Type.BOOL, True)
         ])
@@ -82,6 +168,13 @@ class Recorder(Node):
         self.last_top = None
         self.rows = 0
         self.camera_stamps = []
+        self.imu_yaw = 0.0
+        self.imu_last_stamp = None
+        self.raw_top = None
+        self.robot_frame = None
+        self.passes = {}
+        self.previous_xy = None
+        self.streamer = StreamServer(self, stream_port, stream_bind) if stream_port else None
 
         self.csv_file = open(self.out / "trajectory.csv", "w", newline="")
         self.csv = csv.writer(self.csv_file)
@@ -91,6 +184,7 @@ class Recorder(Node):
         # Ground truth comes straight from Gazebo; the ROS bridge for Pose_V returns empty frames.
         self.gz_node = GzNode()
         self.gz_node.subscribe(Pose_V, "/world/asv_field/dynamic_pose/info", self.pose_cb)
+        self.create_subscription(Imu, "/imu", self.imu_cb, qos_profile_sensor_data)
         self.create_subscription(Twist, "/cmd_vel", self.cmd_cb, 10)
         self.create_subscription(String, "/asv/monitoring", self.status_cb, 10)
         self.create_subscription(String, "/asv/vision/detections", self.vision_cb, 10)
@@ -106,6 +200,12 @@ class Recorder(Node):
         for pose in message.pose:
             if pose.name == ROBOT_NAME:
                 self.pose = (pose.position.x, pose.position.y, yaw_from_quaternion(pose.orientation))
+
+    def imu_cb(self, message):
+        stamp = message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
+        if self.imu_last_stamp is not None and stamp > self.imu_last_stamp:
+            self.imu_yaw += message.angular_velocity.z * (stamp - self.imu_last_stamp)
+        self.imu_last_stamp = stamp
 
     def cmd_cb(self, message):
         self.cmd = (message.linear.x, message.angular.z)
@@ -136,6 +236,17 @@ class Recorder(Node):
     def camera_cb(self, message):
         now = self.now()
         self.camera_stamps.append(now)
+        if self.streamer is not None:
+            hud = image_to_bgr(message)
+            width = hud.shape[1]
+            cv2.line(hud, (width // 2, 0), (width // 2, hud.shape[0]), (0, 255, 255), 1)
+            text = (
+                f"{self.status.get('follow_mode', '?')}  v={self.cmd[0]:+.2f} w={self.cmd[1]:+.2f}"
+                f"  err={self.status.get('pair_error', '?')}"
+            )
+            cv2.putText(hud, text, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 3)
+            cv2.putText(hud, text, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
+            self.robot_frame = hud
         if now - self.last_robot_cam >= 2.0 and self.pose is not None:
             self.last_robot_cam = now
             image = image_to_bgr(message)
@@ -155,6 +266,7 @@ class Recorder(Node):
                     u, v = field.top_camera_pixel(x, y, z=field.BALL_RADIUS)
                     cv2.circle(calib, (int(u), int(v)), 16, (255, 255, 0), 1)
             cv2.imwrite(str(self.out / "top_calib.png"), calib)
+        self.raw_top = image
         frame = self.draw_overlay(image)
         self.last_top = frame
         if self.writer is None:
@@ -188,9 +300,53 @@ class Recorder(Node):
             f"t={elapsed:6.1f}s  mode={self.status.get('follow_mode', '?')}  state={self.status.get('state', '?')}",
             f"cmd v={self.cmd[0]:+.2f} w={self.cmd[1]:+.2f}  pair_err={self.status.get('pair_error', '?')}",
         ]
+        if self.passes:
+            lines.append("passed: " + "  ".join(f"{g} {o:+.2f}" for g, (_, o) in self.passes.items()))
         for index, text in enumerate(lines):
             cv2.putText(frame, text, (10, 24 + 22 * index), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2)
         return frame
+
+    # ---- live view ----------------------------------------------------
+    def update_passes(self, elapsed):
+        if self.pose is None:
+            return
+        current = (self.pose[0], self.pose[1])
+        if self.previous_xy is not None:
+            for gate in self.gates:
+                if gate["id"] in self.passes:
+                    continue
+                u = segment_intersection(self.previous_xy, current, gate["red"], gate["green"])
+                if u is not None:
+                    width = math.dist(gate["red"], gate["green"])
+                    self.passes[gate["id"]] = (round(elapsed, 1), round((u - 0.5) * width, 2))
+        self.previous_xy = current
+
+    def status_snapshot(self):
+        pose = self.pose
+        elapsed = 0.0 if self.start_time is None else self.now() - self.start_time
+        lines = [f"{gid}  t={t:6.1f}s  offset {off:+.2f} m" for gid, (t, off) in self.passes.items()]
+        return {
+            "t": round(elapsed, 1),
+            "mode": self.status.get("follow_mode", "-"),
+            "state": self.status.get("state", "-"),
+            "v": round(self.cmd[0], 2),
+            "w": round(self.cmd[1], 2),
+            "pose": "-" if pose is None else f"({pose[0]:.2f}, {pose[1]:.2f}) yaw {pose[2]:.2f}",
+            "gates_text": f"{len(self.passes)}/{len(self.gates)}",
+            "gate_lines": lines,
+        }
+
+    def top_jpeg(self):
+        if self.raw_top is None:
+            return None
+        frame = self.draw_overlay(self.raw_top)
+        frame = cv2.resize(frame, (900, 900), interpolation=cv2.INTER_AREA)
+        return cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+
+    def robot_jpeg(self):
+        if self.robot_frame is None:
+            return None
+        return cv2.imencode(".jpg", self.robot_frame, [cv2.IMWRITE_JPEG_QUALITY, 75])[1].tobytes()
 
     # ---- sampling ------------------------------------------------------
     def sample(self):
@@ -204,12 +360,15 @@ class Recorder(Node):
         age = -1.0 if self.last_vision_time is None else now - self.last_vision_time
         x, y, yaw = self.pose
         self.trail.append((x, y))
+        self.update_passes(elapsed)
         self.csv.writerow([
             f"{elapsed:.3f}", f"{x:.4f}", f"{y:.4f}", f"{yaw:.4f}",
             f"{self.cmd[0]:.3f}", f"{self.cmd[1]:.3f}",
             self.status.get("follow_mode", ""), self.status.get("pair_error", ""),
             self.status.get("state", ""), self.status.get("gate_event", ""),
             self.detections["red"], self.detections["green"], f"{age:.3f}",
+            self.status.get("x", ""), self.status.get("y", ""), self.status.get("heading", ""),
+            f"{self.imu_yaw:.4f}",
         ])
         self.rows += 1
         if self.rows % 100 == 0:
@@ -247,11 +406,13 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--duration", type=float, default=120.0, help="simulated seconds")
     parser.add_argument("--stop-on-finish", action="store_true")
+    parser.add_argument("--stream-port", type=int, default=0, help="serve a live MJPEG view on this port")
+    parser.add_argument("--stream-bind", default="0.0.0.0")
     parser.add_argument("--startup-timeout", type=float, default=120.0, help="wall seconds to wait for the first pose")
     args = parser.parse_args()
 
     rclpy.init()
-    node = Recorder(args.out, args.duration, args.stop_on_finish)
+    node = Recorder(args.out, args.duration, args.stop_on_finish, args.stream_port or None, args.stream_bind)
     began = time.time()
     try:
         while rclpy.ok() and not node.done:

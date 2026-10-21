@@ -165,6 +165,30 @@ class GateCheckpointTrackerTests(unittest.TestCase):
         self.assertIsNone(self.tracker.last_observed_pair)
         self.assertTrue(self.tracker.partial_pair_blocked)
 
+    def test_pair_range_difference_of_one_meter_is_allowed(self):
+        colors = gate_detections(self.position, self.heading)
+        colors["green"][0]["estimated_range_m"] = (
+            colors["red"][0]["estimated_range_m"] + 1.0
+        )
+
+        candidates = self.tracker._candidate_pairs(
+            colors, self.position, self.heading
+        )
+
+        self.assertEqual(len(candidates), 1)
+
+    def test_pair_range_difference_over_one_meter_is_rejected(self):
+        colors = gate_detections(self.position, self.heading)
+        colors["green"][0]["estimated_range_m"] = (
+            colors["red"][0]["estimated_range_m"] + 1.001
+        )
+
+        candidates = self.tracker._candidate_pairs(
+            colors, self.position, self.heading
+        )
+
+        self.assertEqual(candidates, [])
+
     def test_missing_ball_rejects_pair_until_both_colors_are_visible(self):
         colors = gate_detections(self.position, self.heading)
         colors["red"] = []

@@ -100,6 +100,8 @@ Saat memilih bola, controller mengutamakan pasangan terdekat yang ukuran
 lingkaran pikselnya serasi dan cocok dengan gate aktif; bola yang lebih jauh
 tidak dipakai jika pasangan terdekat tidak cocok. Satu warna saja tidak pernah
 dianggap sebagai pasangan gate.
+Estimasi jarak merah dan hijau dalam pasangan valid harus berbeda maksimal
+1,0 m.
 Pergerakan saat ini dikendalikan oleh state FSM gate saja; sesudah semua gate
 selesai robot berhenti, tanpa melanjutkan waypoint rute atau tugas imaging.
 

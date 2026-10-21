@@ -38,6 +38,7 @@ PY
     CONTROLLER_PARAMS=/tmp/controller_params.yaml
 fi
 VISION_PARAMS_FILE=""
+VISION_PARAMS="${VISION_PARAMS:+$VISION_PARAMS,}photo_dir=/ws/sim_lab/runs/${RUN_NAME}/photos"
 if [ -n "${VISION_PARAMS:-}" ]; then
     python3 - <<PY
 pairs = [item.split("=", 1) for item in """${VISION_PARAMS}""".split(",") if item]
@@ -76,5 +77,5 @@ pkill -9 -f "gz sim" 2>/dev/null
 if [ "${SCENARIO:-course}" = "plant" ]; then
     python3 /ws/sim_lab/plant_analyze.py "$OUT" | tee "$OUT/plant_report.txt"
 else
-    python3 /ws/sim_lab/analyze.py ${GATES:+--gates "$GATES"} "$OUT"
+    python3 /ws/sim_lab/analyze.py ${GATES:+--gates "$GATES"} ${MISSION:+--mission} "$OUT"
 fi

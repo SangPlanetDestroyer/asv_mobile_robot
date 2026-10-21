@@ -2,6 +2,8 @@
 
 import json
 import math
+import os
+import time
 
 import cv2
 import numpy as np
@@ -131,6 +133,54 @@ def detect_ball_circles(
     return candidates
 
 
+def detect_boxes(
+    mask,
+    width,
+    height,
+    horizontal_fov=1.047,
+    box_height_m=0.60,
+    min_area_px=900.0,
+    min_fill=0.86,
+):
+    """Find solid rectangular blobs (the blue and green boxes) in a color mask.
+
+    Balls fill about 78% of their bounding box and cropped balls less, a box seen from the
+    front or at an angle fills 90% or more, so the fill ratio separates them. The range is the
+    depth from the known height of the box: depth = focal * box_height / pixel_height.
+    """
+    if width <= 0 or height <= 0 or horizontal_fov <= 0.0 or box_height_m <= 0.0:
+        return []
+    focal_length_px = width / (2.0 * math.tan(horizontal_fov / 2.0))
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    boxes = []
+    for contour in contours:
+        area = cv2.contourArea(contour)
+        if area < min_area_px:
+            continue
+        x, y, box_width, box_height = cv2.boundingRect(contour)
+        if box_width < 20 or box_height < 12:
+            continue
+        fill = area / float(box_width * box_height)
+        if fill < min_fill:
+            continue
+        center_x = x + box_width / 2.0
+        boxes.append(
+            {
+                "x": round(center_x / width * 2.0 - 1.0, 4),
+                "y": round((y + box_height / 2.0) / height * 2.0 - 1.0, 4),
+                "bearing_rad": round(math.atan2(center_x - width / 2.0, focal_length_px), 5),
+                "bbox": [x, y, box_width, box_height],
+                "width_px": box_width,
+                "height_px": box_height,
+                "pixel_area": round(area, 1),
+                "fill": round(fill, 3),
+                "estimated_range_m": round(focal_length_px * box_height_m / box_height, 3),
+            }
+        )
+    boxes.sort(key=lambda item: item["pixel_area"], reverse=True)
+    return boxes
+
+
 def _make_circle_detection(
     mask,
     width,
@@ -186,6 +236,26 @@ def _duplicates_circle(candidate, existing):
     return False
 
 
+def annotate_photo(image, label, box):
+    """Draw the detected box and the label on a copy of the photo."""
+    annotated = image.copy()
+    if box is not None:
+        x, y, box_width, box_height = box["bbox"]
+        cv2.rectangle(annotated, (x, y), (x + box_width, y + box_height), (0, 255, 255), 2)
+        cv2.putText(
+            annotated,
+            f"{box['estimated_range_m']:.2f} m",
+            (x, max(y - 8, 14)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
+            (0, 255, 255),
+            2,
+        )
+    cv2.putText(annotated, label, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 3)
+    cv2.putText(annotated, label, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 1)
+    return annotated
+
+
 class AsvVision(Node):
     def __init__(self):
         super().__init__("asv_vision")
@@ -195,6 +265,8 @@ class AsvVision(Node):
         self.declare_parameter("red_green_ball_diameter_m", 0.70)
         self.declare_parameter("blue_ball_diameter_m", 0.60)
         self.declare_parameter("max_ball_range_m", 5.0)
+        self.declare_parameter("box_height_m", 0.60)
+        self.declare_parameter("photo_dir", "~/asv_photos")
         self.min_blob_area = float(self.get_parameter("min_blob_area").value)
         self.publish_period = 1.0 / float(self.get_parameter("publish_rate_limit").value)
         self.camera_horizontal_fov = float(self.get_parameter("camera_horizontal_fov").value)
@@ -203,11 +275,18 @@ class AsvVision(Node):
         self.max_ball_range_m = float(self.get_parameter("max_ball_range_m").value)
         if self.max_ball_range_m <= 0.0:
             raise ValueError("Parameter max_ball_range_m harus lebih besar dari 0")
+        self.box_height_m = float(self.get_parameter("box_height_m").value)
+        self.photo_dir = os.path.expanduser(str(self.get_parameter("photo_dir").value))
         self.last_publish_time = 0.0
+        self.last_image = None
+        self.last_boxes = {}
+        self.photo_count = 0
 
         self.detection_pub = self.create_publisher(String, "/asv/vision/detections", 10)
         self.status_pub = self.create_publisher(String, "/asv/vision/status", 10)
+        self.photo_pub = self.create_publisher(String, "/asv/imaging/photo", 10)
         self.create_subscription(Image, "/camera/image_raw", self.image_callback, 10)
+        self.create_subscription(String, "/asv/imaging/capture", self.capture_callback, 10)
 
         self.get_logger().info("ASV vision aktif: deteksi warna merah, hijau, dan biru")
 
@@ -226,15 +305,42 @@ class AsvVision(Node):
 
         height, width = image.shape[:2]
         hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+        masks = {color: build_color_mask(hsv, color) for color in ("red", "green", "blue")}
+        diameters = {
+            "red": self.red_green_ball_diameter_m,
+            "green": self.red_green_ball_diameter_m,
+            "blue": self.blue_ball_diameter_m,
+        }
+        colors = {
+            color: detect_ball_circles(
+                masks[color],
+                width,
+                height,
+                diameters[color],
+                horizontal_fov=self.camera_horizontal_fov,
+                min_blob_area=self.min_blob_area,
+                max_range_m=self.max_ball_range_m,
+            )
+            for color in masks
+        }
+        boxes = {
+            color: detect_boxes(
+                masks[color],
+                width,
+                height,
+                horizontal_fov=self.camera_horizontal_fov,
+                box_height_m=self.box_height_m,
+            )
+            for color in ("green", "blue")
+        }
+        self.last_image = image
+        self.last_boxes = boxes
         detections = {
             "stamp": current_time,
             "width": width,
             "height": height,
-            "colors": {
-                "red": self.detect_color(hsv, "red", width, height, self.red_green_ball_diameter_m),
-                "green": self.detect_color(hsv, "green", width, height, self.red_green_ball_diameter_m),
-                "blue": self.detect_color(hsv, "blue", width, height, self.blue_ball_diameter_m),
-            },
+            "colors": colors,
+            "boxes": boxes,
         }
 
         output = String()
@@ -283,6 +389,47 @@ class AsvVision(Node):
             min_blob_area=self.min_blob_area,
             max_range_m=self.max_ball_range_m,
         )
+
+    def capture_callback(self, message):
+        """Save the latest camera frame as an imaging photo and report where it went."""
+        try:
+            request = json.loads(message.data)
+            label = str(request["label"])
+            color = str(request.get("color", ""))
+        except (json.JSONDecodeError, KeyError, TypeError):
+            self.get_logger().warning("Perintah foto tidak valid")
+            return
+        if self.last_image is None:
+            self.publish_photo({"label": label, "color": color, "path": None, "error": "no_image"})
+            return
+        os.makedirs(self.photo_dir, exist_ok=True)
+        self.photo_count += 1
+        base = f"{self.photo_count:02d}_{label}"
+        raw_path = os.path.join(self.photo_dir, f"{base}_raw.png")
+        path = os.path.join(self.photo_dir, f"{base}.png")
+        image = self.last_image.copy()
+        cv2.imwrite(raw_path, image)
+        box = (self.last_boxes.get(color) or [None])[0]
+        annotated = annotate_photo(image, label, box)
+        cv2.imwrite(path, annotated)
+        record = {
+            "label": label,
+            "color": color,
+            "path": path,
+            "raw_path": raw_path,
+            "box_visible": box is not None,
+            "box": box,
+            "wall_time": time.time(),
+        }
+        with open(os.path.join(self.photo_dir, "index.jsonl"), "a") as handle:
+            handle.write(json.dumps(record) + "\n")
+        self.publish_photo(record)
+        self.get_logger().info(f"Foto {label}: {path} (box terlihat: {box is not None})")
+
+    def publish_photo(self, record):
+        output = String()
+        output.data = json.dumps(record, separators=(",", ":"))
+        self.photo_pub.publish(output)
 
     def publish_status(self, status):
         message = String()

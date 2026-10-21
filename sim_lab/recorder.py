@@ -47,7 +47,7 @@ ROBOT_NAME = "asv_mobile_robot"
 SAMPLE_PERIOD = 0.05
 CSV_COLUMNS = [
     "t", "x", "y", "yaw", "cmd_v", "cmd_w", "mode", "pair_error", "mission_state",
-    "gate_event", "n_red", "n_green", "vision_age", "est_x", "est_y", "est_yaw", "imu_yaw",
+    "gate_event", "n_red", "n_green", "vision_age", "est_x", "est_y", "est_yaw", "imu_yaw", "mission_step",
 ]
 
 
@@ -184,6 +184,7 @@ class Recorder(Node):
         # Ground truth comes straight from Gazebo; the ROS bridge for Pose_V returns empty frames.
         self.gz_node = GzNode()
         self.gz_node.subscribe(Pose_V, "/world/asv_field/dynamic_pose/info", self.pose_cb)
+        self.create_subscription(String, "/asv/imaging/photo", self.photo_cb, 10)
         self.create_subscription(Imu, "/imu", self.imu_cb, qos_profile_sensor_data)
         self.create_subscription(Twist, "/cmd_vel", self.cmd_cb, 10)
         self.create_subscription(String, "/asv/monitoring", self.status_cb, 10)
@@ -200,6 +201,24 @@ class Recorder(Node):
         for pose in message.pose:
             if pose.name == ROBOT_NAME:
                 self.pose = (pose.position.x, pose.position.y, yaw_from_quaternion(pose.orientation))
+
+    def photo_cb(self, message):
+        """Log every imaging photo with the ground-truth pose at the moment it was taken."""
+        try:
+            record = json.loads(message.data)
+        except json.JSONDecodeError:
+            return
+        elapsed = 0.0 if self.start_time is None else self.now() - self.start_time
+        event = {
+            "t": round(elapsed, 2),
+            "label": record.get("label"),
+            "color": record.get("color"),
+            "box_visible": record.get("box_visible"),
+            "path": record.get("path"),
+            "gt": None if self.pose is None else [round(v, 3) for v in self.pose],
+        }
+        with open(self.out / "events.jsonl", "a") as handle:
+            handle.write(json.dumps(event) + "\n")
 
     def imu_cb(self, message):
         stamp = message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
@@ -297,7 +316,8 @@ class Recorder(Node):
             cv2.line(frame, (int(u), int(v)), (int(tip[0]), int(tip[1])), (0, 200, 255), 2)
         elapsed = self.now() - self.start_time
         lines = [
-            f"t={elapsed:6.1f}s  mode={self.status.get('follow_mode', '?')}  state={self.status.get('state', '?')}",
+            f"t={elapsed:6.1f}s  mode={self.status.get('follow_mode', '?')}  state={self.status.get('state', '?')}"
+            f"  step={self.status.get('mission_step', '?')}",
             f"cmd v={self.cmd[0]:+.2f} w={self.cmd[1]:+.2f}  pair_err={self.status.get('pair_error', '?')}",
         ]
         if self.passes:
@@ -368,7 +388,7 @@ class Recorder(Node):
             self.status.get("state", ""), self.status.get("gate_event", ""),
             self.detections["red"], self.detections["green"], f"{age:.3f}",
             self.status.get("x", ""), self.status.get("y", ""), self.status.get("heading", ""),
-            f"{self.imu_yaw:.4f}",
+            f"{self.imu_yaw:.4f}", self.status.get("mission_step", ""),
         ])
         self.rows += 1
         if self.rows % 100 == 0:

@@ -9,6 +9,7 @@ from asv_vision import (
     MIN_VISIBLE_CIRCLE_FRACTION,
     build_color_mask,
     detect_ball_circles,
+    detect_boxes,
 )
 
 
@@ -98,6 +99,50 @@ class ColorSegmentationTests(unittest.TestCase):
             self.assertEqual(mask[10, index * 12 + 5], 255, f"ball {index}")
         for index in range(len(balls), len(balls) + len(walls)):
             self.assertEqual(mask[10, index * 12 + 5], 0, f"wall {index - len(balls)}")
+
+
+class BoxDetectionTests(unittest.TestCase):
+    def blank(self):
+        return np.zeros((480, 640), dtype=np.uint8)
+
+    def test_solid_rectangle_is_a_box_with_range_from_its_height(self):
+        mask = self.blank()
+        mask[260:350, 200:400] = 255  # 200 x 90 px
+
+        boxes = detect_boxes(mask, 640, 480, horizontal_fov=1.047, box_height_m=0.6)
+
+        self.assertEqual(len(boxes), 1)
+        box = boxes[0]
+        focal = 640 / (2.0 * np.tan(1.047 / 2.0))
+        self.assertAlmostEqual(box["estimated_range_m"], focal * 0.6 / 90, delta=0.01)
+        self.assertAlmostEqual(box["bearing_rad"], np.arctan2(300 - 320, focal), places=3)
+        self.assertGreaterEqual(box["fill"], 0.95)
+
+    def test_ball_and_cropped_ball_are_not_boxes(self):
+        mask = self.blank()
+        cv2.circle(mask, (200, 240), 60, 255, -1)  # whole ball
+        cv2.circle(mask, (10, 240), 60, 255, -1)  # ball cropped by the left image border
+        cv2.circle(mask, (500, 240), 60, 255, -1)
+
+        self.assertEqual(detect_boxes(mask, 640, 480), [])
+
+    def test_small_specks_and_slivers_are_ignored(self):
+        mask = self.blank()
+        mask[100:110, 100:110] = 255
+        mask[200:205, 100:400] = 255
+
+        self.assertEqual(detect_boxes(mask, 640, 480), [])
+
+    def test_largest_box_comes_first_and_a_ball_next_to_it_is_ignored(self):
+        mask = self.blank()
+        mask[250:330, 100:260] = 255
+        mask[260:300, 400:450] = 255
+        cv2.circle(mask, (550, 250), 40, 255, -1)
+
+        boxes = detect_boxes(mask, 640, 480)
+
+        self.assertEqual(len(boxes), 2)
+        self.assertGreater(boxes[0]["pixel_area"], boxes[1]["pixel_area"])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,85 @@
+import math
+import unittest
+
+from asv_mission_plan import (
+    DOCK,
+    IMAGING_TARGETS,
+    bearing_to,
+    box_centering_command,
+    docking_aim,
+    docking_command,
+    docking_coast_distance,
+    face_command,
+    pick_box,
+)
+
+
+class MissionPlanTests(unittest.TestCase):
+    def test_blue_box_is_photographed_before_the_green_box(self):
+        self.assertEqual([t["color"] for t in IMAGING_TARGETS], ["blue", "green"])
+
+    def test_viewpoints_keep_clear_of_both_boxes(self):
+        # blue box 1.55 x 0.80 at (-24.85,-8.78), green box 1.35 x 0.75 at (-22.05,-12.08)
+        boxes = (((-24.85, -8.78), 0.775, 0.4), ((-22.05, -12.08), 0.675, 0.375))
+        points = [wp for target in IMAGING_TARGETS for wp in target["waypoints"]]
+        points += list(DOCK["waypoints"])
+        for point in points:
+            for (cx, cy), half_x, half_y in boxes:
+                outside_x = abs(point[0] - cx) - half_x
+                outside_y = abs(point[1] - cy) - half_y
+                self.assertGreater(max(outside_x, outside_y), 1.0, f"{point} too close to a box")
+
+    def test_the_box_is_in_front_of_the_last_viewpoint(self):
+        for target in IMAGING_TARGETS:
+            viewpoint = target["waypoints"][-1]
+            distance = math.dist(viewpoint, target["box"])
+            self.assertTrue(1.5 <= distance <= 3.0, distance)
+
+    def test_dock_entry_lines_up_with_the_middle_ball(self):
+        self.assertAlmostEqual(DOCK["waypoints"][0][1], DOCK["balls"][1][1])
+        self.assertEqual(DOCK["heading"], 0.0)
+
+    def test_bearing_and_face_command(self):
+        self.assertAlmostEqual(bearing_to((0.0, 0.0), (0.0, -3.0)), -math.pi / 2)
+        angular, done = face_command(0.5)
+        self.assertGreater(angular, 0.0)
+        self.assertFalse(done)
+        self.assertEqual(face_command(0.03), (0.0, True))
+        self.assertEqual(face_command(-2.0)[0], -0.6)
+
+    def test_box_centering_turns_toward_the_box(self):
+        right = box_centering_command({"bearing_rad": 0.2})
+        left = box_centering_command({"bearing_rad": -0.2})
+        self.assertLess(right[0], 0.0)
+        self.assertGreater(left[0], 0.0)
+        self.assertEqual(box_centering_command({"bearing_rad": 0.01}), (0.0, True))
+
+    def test_pick_box_skips_slivers(self):
+        slivers = [{"width_px": 30, "bearing_rad": 0.0}]
+        self.assertIsNone(pick_box(slivers))
+        self.assertIsNone(pick_box([]))
+        wide = {"width_px": 200, "bearing_rad": 0.0}
+        self.assertIs(pick_box([wide, slivers[0]]), wide)
+
+    def test_docking_aims_at_the_middle_of_the_cluster(self):
+        balls = [
+            {"estimated_range_m": 4.0, "bearing_rad": -0.2},
+            {"estimated_range_m": 4.1, "bearing_rad": 0.0},
+            {"estimated_range_m": 4.3, "bearing_rad": 0.2},
+            {"estimated_range_m": 9.0, "bearing_rad": 0.9},  # far away, not part of the cluster
+        ]
+        bearing, nearest = docking_aim(balls)
+        self.assertAlmostEqual(bearing, 0.0, places=6)
+        self.assertEqual(nearest, 4.0)
+        self.assertIsNone(docking_aim([]))
+
+    def test_docking_command_and_coast(self):
+        linear, angular = docking_command(0.2)
+        self.assertEqual(linear, 0.30)
+        self.assertLess(angular, 0.0)
+        self.assertAlmostEqual(docking_coast_distance(0.85), 0.58)
+        self.assertEqual(docking_coast_distance(0.2), 0.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

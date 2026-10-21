@@ -30,8 +30,9 @@ Di sekeliling dua lapangan terdapat lima segmen tembok coklat: dua segmen
 horizontal, dua dinding luar, dan satu dinding tengah yang dipakai bersama.
 Garis hitam pada gambar adalah lintasan navigasi, bukan garis atau dinding fisik,
 sehingga tidak dibuat sebagai geometri Gazebo. Waypoint default controller
-mengikuti loop di lapangan kiri dari area dock dan kembali ke dock yang sama;
-lapangan kanan merupakan layout cermin dan tidak dipilih oleh controller default.
+mengikuti loop di lapangan kiri dari area dock dan kembali ke dock yang sama.
+Lapangan kanan adalah layout cermin (x > 0) yang dipilih dengan parameter `field:=right`
+(lihat bagian Lapangan kanan).
 
 Jalankan dari root repository; runner akan memuat ROS 2 Jazzy dan konfigurasi
 network lokalnya sendiri:
@@ -181,6 +182,32 @@ dan mengingat arah itu; setelah bola terluar keluar dari FOV robot mempertahanka
 tersebut (estimasi pose sudah melenceng beberapa desimeter saat itu). Robot berhenti di
 titik berhenti (celah `dock_stop_gap` = 0,20 m dari bagian terluar bola ke bagian depan
 robot; naikkan untuk berhenti lebih jauh) atau bila terblokir (posisi tidak maju saat maju).
+
+### Lapangan kanan
+
+Lapangan kanan (x > 0, cermin gambar sebelah kanan) dipilih dengan parameter `field`:
+
+```bash
+ros2 launch my_robot asv_gazebo.launch.py field:=right      # spawn (4,47; -11,0), kamera atas dan RViz ke kanan
+make lab-run NAME=kanan ARGS="--field right --duration 300 --params route_guidance=true"
+```
+
+Tabel lapangan ada di `asv_field_layout.py` (gate G01-G10, dock, titik foto, box, posisi awal), semuanya
+dibaca dari world file. Koordinat kanan bukan cermin persis kiri (selisih 0,1-0,3 m). Yang berbeda dari
+lapangan kiri:
+
+- Warna tertukar sisi: di lapangan kiri merah ada di kiri robot dan hijau di kanan, di lapangan kanan hijau di kiri
+  dan merah di kanan. Parameter `left_color` di `PairFollower` dan `GateCheckpointTracker` (diturunkan dari
+  `field`) menentukan pasangan yang boleh dilewati dan arah putar saat hanya satu bola terlihat.
+- Rute berjalan sebaliknya: naik lewat G01-G03 di dekat dock, ke timur sepanjang G04-G07, turun lewat G08-G10 di
+  sisi luar, memotret box biru (G11) dan hijau (G12), lalu ke barat ke dock (`direction` G13 = (-1, 0)).
+  Titik berhenti dan jarak maju docking dihitung sepanjang arah dock (`dock_progress`), bukan lagi sumbu x.
+- Di simulasi (full misi dengan `route_guidance`): 4 dari 4 run lapangan kanan lulus semua pemeriksaan
+  (G01-G10 offset maksimum 0,05 m, foto G11/G12 terkonfirmasi, G13 berhenti 0,20 m di depan bola dengan offset
+  -0,01 m, tanpa sentuhan bola, sekitar 190 detik simulasi), termasuk satu run yang mulai dari posisi dan
+  arah yang digeser (4,9; -11,0; 1,40). Dua run lapangan kiri setelah perubahan ini juga lulus.
+- Launch memindahkan kamera atas ke x=15 dan tampilan RViz ke lapangan kanan; `lab.sh run --field right` juga
+  menganalisis dengan bola, box, dan dock lapangan kanan (`field` tersimpan di `meta.json`).
 
 Rentang warna merah dipersempit ke hue 0-8 dan 170-179: dinding coklat (hue 14-15)
 sebelumnya ikut masuk mask merah, dan lubang bundar di dinding di belakang bola

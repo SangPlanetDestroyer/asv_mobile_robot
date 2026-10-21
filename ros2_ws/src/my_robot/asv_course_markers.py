@@ -2,19 +2,13 @@
 """The course as drawable shapes for RViz (field frame, meters).
 
 Pure data (no ROS) so it can be tested: asv_rviz_publisher turns each spec into a Marker.
-Everything comes from the same tables the controller uses (LEFT_LANE_GATES, DOCK_GATE, the
+Everything comes from the same tables the controller uses (the field layout: gates, dock, the
 mission plan), so what RViz shows is where the robot believes the gates, boxes and dock are.
 """
 
 import math
 
-from asv_gate_checkpoint import DOCK_GATE, LEFT_LANE_GATES
-from asv_mission_plan import (
-    COURSE_BOXES,
-    DOCK,
-    dock_stop_x,
-    mission_points,
-)
+from asv_field_layout import field_dock_stop, field_mission_points, get_field
 
 RED = (0.90, 0.10, 0.08, 1.0)
 GREEN = (0.10, 0.80, 0.20, 1.0)
@@ -62,12 +56,14 @@ def _gate_specs(gate, number, ball_colors, radius=BALL_RADIUS):
     ]
 
 
-def course_marker_specs():
+def course_marker_specs(field="left"):
+    field = get_field(field) if isinstance(field, str) else field
+    dock = field["dock"]
     specs = []
-    for number, gate in enumerate(LEFT_LANE_GATES, start=1):
+    for number, gate in enumerate(field["gates"], start=1):
         specs += _gate_specs(gate, number, (RED, GREEN))
 
-    for index, point in enumerate(mission_points()):
+    for index, point in enumerate(field_mission_points(field)):
         number = 20 + index
         heading = point["heading"]
         specs += [
@@ -80,9 +76,9 @@ def course_marker_specs():
             _text("photo_stops", number + 20, point["position"], f"{point['id']} foto {point['label']}"),
         ]
 
-    specs += _gate_specs(DOCK_GATE, 13, (BLUE, BLUE))
-    specs.append(_sphere("dock_balls", 1, DOCK["balls"][1], DOCK["ball_radius"], BLUE, 0.31))
-    stop = (dock_stop_x(), DOCK["line_y"])
+    specs += _gate_specs(field["dock_gate"], 13, (BLUE, BLUE))
+    specs.append(_sphere("dock_balls", 1, dock["balls"][1], dock["ball_radius"], BLUE, 0.31))
+    stop = field_dock_stop(field)
     specs += [
         {
             "ns": "dock_stop", "id": 1, "type": "cylinder", "position": (stop[0], stop[1], 0.03),
@@ -91,7 +87,7 @@ def course_marker_specs():
         _text("dock_stop", 2, stop, "G13 berhenti", z=0.7),
     ]
 
-    for number, box in enumerate(COURSE_BOXES):
+    for number, box in enumerate(field["boxes"]):
         specs.append(
             {
                 "ns": "boxes", "id": number, "type": "cube",

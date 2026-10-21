@@ -1,6 +1,7 @@
 """World geometry for the lab, read from the Gazebo world file (single source of truth)."""
 
 import math
+import os
 import re
 import sys
 from pathlib import Path
@@ -13,8 +14,30 @@ BALL_RADIUS = 0.35
 ROBOT_RADIUS = 0.09
 GATE_IDS = [f"G{i:02d}" for i in range(1, 11)]
 
-# Overhead camera, must match the top_camera model in the world file.
-TOP_CAMERA = {"x": -15.0, "y": 0.0, "z": 22.0, "fov": 1.2, "width": 1000, "height": 1000}
+# Which field the run is on: "left" (x < 0) or "right" (its mirror image, x > 0). ASV_FIELD sets it
+# for a run, set_side() switches it when analyzing a recorded one.
+SIDE = os.environ.get("ASV_FIELD", "left")
+
+# Overhead camera, must match the top_camera model in the world file (the launch file moves it over
+# the right field).
+TOP_CAMERA = {"x": -15.0 if SIDE == "left" else 15.0, "y": 0.0, "z": 22.0, "fov": 1.2, "width": 1000, "height": 1000}
+
+
+def set_side(side):
+    global SIDE
+    SIDE = side
+    TOP_CAMERA["x"] = -15.0 if side == "left" else 15.0
+
+
+def layout():
+    from asv_field_layout import get_field
+
+    return get_field(SIDE)
+
+
+def box_name(kind):
+    """World name of the blue ("outer") or green ("inner") box of the current field."""
+    return f"box_{kind}_{SIDE}_{'outer' if kind == 'blue' else 'inner'}"
 
 _BALL = re.compile(
     r'<visual name="ball_[a-z_0-9]+"><pose>([-\d.]+) ([-\d.]+) ([-\d.]+)[^<]*</pose>'
@@ -22,8 +45,9 @@ _BALL = re.compile(
 )
 
 
-def load_balls(world_file=WORLD_FILE, side="left"):
+def load_balls(world_file=WORLD_FILE, side=None):
     """Red/green sphere positions on one side of the field, classified by material color."""
+    side = side or SIDE
     balls = {"red": [], "green": []}
     for x, y, _z, r, g, b in _BALL.findall(Path(world_file).read_text()):
         x, y, r, g, b = float(x), float(y), float(r), float(g), float(b)
@@ -36,12 +60,13 @@ def load_balls(world_file=WORLD_FILE, side="left"):
     return balls
 
 
-def load_gates(world_file=WORLD_FILE, side="left"):
+def load_gates(world_file=WORLD_FILE, side=None):
     """Pair every red ball with its nearest green ball and order them along the course.
 
     Order follows the reference course (dock -> G01 ... G10): the nearest gate to the
     previous one, starting from the gate closest to the dock.
     """
+    side = side or SIDE
     balls = load_balls(world_file, side)
     greens = list(balls["green"])
     gates = []
@@ -50,7 +75,7 @@ def load_gates(world_file=WORLD_FILE, side="left"):
         greens.remove(green)
         center = ((red[0] + green[0]) / 2.0, (red[1] + green[1]) / 2.0)
         gates.append({"red": red, "green": green, "center": center})
-    position = (-4.47, -11.0)
+    position = layout()["spawn"][:2]
     ordered = []
     while gates:
         nearest = min(gates, key=lambda g: math.dist(g["center"], position))
@@ -88,7 +113,8 @@ def load_boxes(world_file=WORLD_FILE):
 _BLUE_BALL = re.compile(r'<visual name="ball_blue_[a-z]+_box_\d+"><pose>([-\d.]+) ([-\d.]+)')
 
 
-def load_blue_balls(world_file=WORLD_FILE, side="left"):
+def load_blue_balls(world_file=WORLD_FILE, side=None):
+    side = side or SIDE
     balls = []
     for x, y in _BLUE_BALL.findall(Path(world_file).read_text()):
         if (float(x) < 0.0) == (side == "left"):
@@ -106,9 +132,7 @@ def distance_to_rectangle(point, rectangle):
 
 def dock_gate():
     """G13 in the same form as G01-G10 (id, red, green, direction) plus its center."""
-    from asv_gate_checkpoint import DOCK_GATE
-
-    gate = dict(DOCK_GATE)
+    gate = dict(layout()["dock_gate"])
     gate["center"] = (
         (gate["red"][0] + gate["green"][0]) / 2.0,
         (gate["red"][1] + gate["green"][1]) / 2.0,
@@ -127,6 +151,6 @@ def gate_offset(point, gate):
 
 def mission_points():
     """G11 and G12 (stop-and-turn and photo at the blue and green box)."""
-    import asv_mission_plan
+    from asv_field_layout import field_mission_points
 
-    return asv_mission_plan.mission_points()
+    return field_mission_points(layout())

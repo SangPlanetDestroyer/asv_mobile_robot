@@ -11,6 +11,8 @@ colcon build --packages-select my_robot --build-base /tmp/build --install-base /
 set +u
 source /tmp/install/setup.bash
 export GZ_SIM_RESOURCE_PATH=/ws
+FIELD=${FIELD:-left}
+if [[ $FIELD == right ]]; then SPAWN_POSE='[4.47,-11.0,1.5708]'; else SPAWN_POSE='[-4.47,-11.0,1.5708]'; fi
 
 cat >/tmp/controller_params.yaml <<'PARAMS'
 asv_mission_controller:
@@ -18,14 +20,18 @@ asv_mission_controller:
     route_guidance: true
 PARAMS
 
+RVIZ_CONFIG=/tmp/install/my_robot/share/my_robot/rviz/asv.rviz
+if [[ $FIELD == right ]]; then
+    sed 's/^\( *\)X: -15$/\1X: 15/' "$RVIZ_CONFIG" > /tmp/asv_right.rviz; RVIZ_CONFIG=/tmp/asv_right.rviz
+fi
 Xvfb :79 -screen 0 1600x1000x24 +extension GLX >/dev/null 2>&1 &
 sleep 1
-ros2 launch my_robot asv_gazebo.launch.py controller_params:=/tmp/controller_params.yaml >/tmp/launch.log 2>&1 &
+ros2 launch my_robot asv_gazebo.launch.py field:=$FIELD controller_params:=/tmp/controller_params.yaml >/tmp/launch.log 2>&1 &
 LAUNCH=$!
-ros2 run my_robot asv_rviz_publisher --ros-args -p use_sim_time:=true >/tmp/rviz_publisher.log 2>&1 &
+ros2 run my_robot asv_rviz_publisher --ros-args -p use_sim_time:=true -p field:=$FIELD -p "spawn_pose:=$SPAWN_POSE" >/tmp/rviz_publisher.log 2>&1 &
 sleep 20
 DISPLAY=:79 LIBGL_ALWAYS_SOFTWARE=1 QT_QPA_PLATFORM=xcb \
-    ros2 run rviz2 rviz2 -d /tmp/install/my_robot/share/my_robot/rviz/asv.rviz --ros-args -p use_sim_time:=true \
+    ros2 run rviz2 rviz2 -d "$RVIZ_CONFIG" --ros-args -p use_sim_time:=true \
     >/tmp/rviz.log 2>&1 &
 grab() {
     DISPLAY=:79 python3 -c "from PIL import ImageGrab; ImageGrab.grab(xdisplay=':79').save('$1'); print('saved $1')"

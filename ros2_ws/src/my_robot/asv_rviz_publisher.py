@@ -75,9 +75,11 @@ class AsvRvizPublisher(Node):
     def __init__(self):
         super().__init__("asv_rviz_publisher")
         self.declare_parameter("spawn_pose", [-4.47, -11.0, 1.5708])
+        self.declare_parameter("field", "left")
         self.declare_parameter("path_min_step", 0.05)
         self.declare_parameter("path_max_points", 6000)
         self.spawn_pose = tuple(float(v) for v in self.get_parameter("spawn_pose").value)
+        self.field = str(self.get_parameter("field").value)
         self.min_step = float(self.get_parameter("path_min_step").value)
         self.max_points = int(self.get_parameter("path_max_points").value)
 
@@ -110,7 +112,7 @@ class AsvRvizPublisher(Node):
     def publish_course(self):
         stamp = self.get_clock().now().to_msg()
         array = MarkerArray()
-        array.markers = [spec_to_marker(spec, stamp) for spec in course_marker_specs()]
+        array.markers = [spec_to_marker(spec, stamp) for spec in course_marker_specs(self.field)]
         self.marker_pub.publish(array)
 
     def on_pose(self, message):

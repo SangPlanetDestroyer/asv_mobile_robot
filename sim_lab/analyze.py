@@ -34,8 +34,8 @@ CAMERA_OFFSET = 0.075         # camera is ahead of the base_link origin
 DOCK_CLEARANCE = 0.35         # m, robot center to the nearest blue ball center: closer is contact (~0.23-0.30)
 BOX_CLEARANCE = field.ROBOT_RADIUS
 MISSION_PHOTOS = (
-    ("underwater_blue", "box_blue_left_outer"),
-    ("surface_green", "box_green_left_inner"),
+    ("underwater_blue", "blue"),
+    ("surface_green", "green"),
 )
 
 
@@ -205,7 +205,8 @@ def mission_checks(run, rows):
     points = {p["id"]: p for p in field.mission_points()}
     checks = {}
     details = {}
-    for label, box_name in MISSION_PHOTOS:
+    for label, box_kind in MISSION_PHOTOS:
+        box_name = field.box_name(box_kind)
         point = next(p for p in points.values() if p["label"] == label)
         event = next((e for e in events if e.get("label") == label), None)
         photo_ok = False
@@ -234,7 +235,7 @@ def mission_checks(run, rows):
         checks[f"reached_{point['id']}_stop_and_turn_(<={POINT_RADIUS}m)"] = reached
         checks[f"photo_{label}"] = photo_ok
 
-    footprints = [boxes["box_blue_left_outer"], boxes["box_green_left_inner"]]
+    footprints = [boxes[field.box_name("blue")], boxes[field.box_name("green")]]
     closest_box = min(
         field.distance_to_rectangle((r["x"], r["y"]), rect) for r in rows for rect in footprints
     )
@@ -245,7 +246,7 @@ def mission_checks(run, rows):
     checks[f"stopped_short_of_blue_balls_(>={DOCK_CLEARANCE}m)"] = closest_blue >= DOCK_CLEARANCE
     dock = field.dock_gate()
     end = rows[-1]
-    direction = (1.0, 0.0)  # the dock gate faces east
+    direction = dock["direction"]
     before_plane = -((end["x"] - dock["center"][0]) * direction[0] + (end["y"] - dock["center"][1]) * direction[1])
     offset = field.gate_offset((end["x"], end["y"]), dock)
     stopped_short = DOCK_STOP_BEFORE_PLANE[0] <= before_plane <= DOCK_STOP_BEFORE_PLANE[1]
@@ -269,6 +270,7 @@ def analyze(run_dir, gate_spec=None, mission=False):
     meta = json.loads((run / "meta.json").read_text()) if (run / "meta.json").exists() else {}
     if len(rows) < 2:
         raise SystemExit(f"{run}: trajectory is empty")
+    field.set_side(meta.get("field", "left"))
     all_gates = field.load_gates()
     gates = select_gates(all_gates, gate_spec)
     passes = gate_passes(rows, gates)

@@ -10,7 +10,8 @@ Harmonic), sehingga tidak perlu memasang ROS di host.
 World `worlds/asv_field.world` (dan salinan paket di
 `ros2_ws/src/my_robot/worlds/`) memuat model `top_camera`: kamera statis 1000x1000
 px di ketinggian 22 m di atas lapangan kiri (pusat x=-15, y=0), FOV 1,2 rad,
-4 Hz. Gambar: kanan = +x, atas = +y. Topic ROS: `/top_camera/image_raw`.
+4 Hz. Gambar: kanan = +x, atas = +y. Topic ROS: `/top_camera/image_raw`. Dengan `field:=right`
+(`lab.sh run --field right`) launch memindahkan kamera ini ke x=15, di atas lapangan kanan.
 Pose ground-truth robot dibaca recorder langsung dari transport Gazebo
 (`/world/asv_field/dynamic_pose/info`); bridge ROS untuk `Pose_V` menghasilkan frame kosong.
 
@@ -25,12 +26,14 @@ sim_lab/lab.sh build                 # sekali; BASE_IMAGE=<image ROS lokal> untu
 sim_lab/lab.sh run baseline --duration 300
 sim_lab/lab.sh run offset --spawn -4.0 -11.0 1.7 --duration 120
 sim_lab/lab.sh run full --duration 260 --params route_guidance=true   # seluruh lintasan
+sim_lab/lab.sh run kanan --field right --duration 300 --params route_guidance=true   # lapangan kanan
 sim_lab/lab.sh analyze baseline      # ulangi analisis tanpa simulasi
 sim_lab/lab.sh test                  # unit test paket di container
 sim_lab/lab.sh gui-snapshot full     # render dashboard Python dengan foto box dari run `full` (tangkapan layar)
 ```
 
-Opsi `lab.sh run`: `--duration S`, `--spawn X Y YAW`, `--gates A-B` (hanya gate itu yang
+Opsi `lab.sh run`: `--duration S`, `--field left|right` (lapangan; posisi awal default mengikutinya),
+`--spawn X Y YAW`, `--gates A-B` (hanya gate itu yang
 wajib dilewati), `--params K=V,...` (parameter controller), `--vision-params K=V,...`
 (parameter node vision), `--stream [PORT]`, `--plant`, `--urdf-sed EXPR`, `--gpu`/`--cpu`.
 

@@ -19,8 +19,9 @@ from asv_mission_plan import (
     IMAGING_TARGETS,
     bearing_to,
     box_centering_command,
+    StallDetector,
+    dock_line_command,
     docking_aim,
-    docking_coast_distance,
     docking_command,
     face_command,
     pick_box,
@@ -361,6 +362,8 @@ class AsvMissionController(Node):
         self.dock_last_range = None
         self.dock_last_position = None
         self.dock_start_position = None
+        self.dock_vision_seen = False
+        self.dock_stall = StallDetector()
         self.search_scan_direction = 1
         self.search_scanning = False
         self.search_scan_gate_index = 0
@@ -775,6 +778,8 @@ class AsvMissionController(Node):
         self.dock_last_range = None
         self.dock_last_position = None
         self.dock_start_position = None
+        self.dock_vision_seen = False
+        self.dock_stall.reset()
         self.set_state(MissionState.DOCKING, current_time)
         self.get_logger().info("Menuju bola biru di dock")
 
@@ -799,30 +804,38 @@ class AsvMissionController(Node):
             self._dock_final_run(current_time)
 
     def _dock_final_run(self, current_time):
+        """Straight run along the dock line into the balls, until pushed in or blocked.
+
+        The line comes from the pose estimate (IMU heading, error a few centimeters). Vision only
+        steers when the whole cluster of three balls is in view; with one or two the mean bearing
+        pulls the robot toward the edge of the cluster. The run ends when the robot has pushed in
+        (x past touch_x) or is blocked: wheel odometry stops advancing against a ball, so the
+        pose estimate not moving while driving forward means it is touching.
+        """
         aim = (
             docking_aim(self.vision_detections.get("blue", []))
             if self._vision_is_fresh(current_time)
             else None
         )
         if aim is not None:
-            bearing, nearest = aim
-            self.dock_last_range = nearest
-            self.dock_last_position = self.position
-            self.publish_command(*docking_command(bearing))
-            return
-        if self.dock_last_range is not None:
-            # Too close for the camera to see whole balls: drive the rest of the way straight.
-            remaining = docking_coast_distance(self.dock_last_range) - math.dist(
-                self.position, self.dock_last_position
-            )
-            if remaining > 0.0:
-                self.publish_command(0.25, 0.0)
-                return
-            self.get_logger().info("Bola biru disentuh, docking selesai")
-        elif math.dist(self.position, self.dock_start_position) > 3.5:
-            self.get_logger().warning("Bola biru tidak terlihat; docking dihentikan")
+            angular = docking_command(aim[0])[1]
+            self.dock_vision_seen = True
         else:
-            self.publish_command(0.25, 0.0)  # creep toward the dock until the balls show up
+            angular = dock_line_command(self.position[1], self.heading, DOCK["line_y"])
+        speed = 0.3 if self.position[0] < DOCK["touch_x"] - 0.8 else 0.2
+        pushed_in = self.position[0] >= DOCK["touch_x"]
+        blocked = self.dock_stall.update(current_time, self.position, speed > 0.0)
+        travelled = math.dist(self.position, self.dock_start_position)
+        if pushed_in or blocked:
+            self.get_logger().info(
+                "Bola biru disentuh, docking selesai "
+                f"({'posisi' if pushed_in else 'terblokir'}, x={self.position[0]:.2f}, "
+                f"vision={getattr(self, 'dock_vision_seen', False)})"
+            )
+        elif travelled > 6.0:
+            self.get_logger().warning("Bola biru tidak tercapai; docking dihentikan")
+        else:
+            self.publish_command(speed, angular)
             return
         self.publish_stop()
         self.set_state(MissionState.FINISHED, current_time)

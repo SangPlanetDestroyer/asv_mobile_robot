@@ -6,6 +6,8 @@ from asv_mission_plan import (
     IMAGING_TARGETS,
     bearing_to,
     box_centering_command,
+    StallDetector,
+    dock_line_command,
     docking_aim,
     docking_command,
     docking_coast_distance,
@@ -72,6 +74,40 @@ class MissionPlanTests(unittest.TestCase):
         self.assertAlmostEqual(bearing, 0.0, places=6)
         self.assertEqual(nearest, 4.0)
         self.assertIsNone(docking_aim([]))
+
+    def test_docking_does_not_trust_a_partial_cluster(self):
+        two = [
+            {"estimated_range_m": 4.0, "bearing_rad": 0.05},
+            {"estimated_range_m": 4.1, "bearing_rad": 0.2},
+        ]
+        self.assertIsNone(docking_aim(two))
+        self.assertIsNotNone(docking_aim(two, minimum_balls=2))
+
+    def test_dock_line_command_steers_back_to_the_line(self):
+        line = DOCK["line_y"]
+        self.assertAlmostEqual(dock_line_command(line, 0.0, line), 0.0)
+        self.assertLess(dock_line_command(line + 0.4, 0.0, line), 0.0)  # north of the line: turn right
+        self.assertGreater(dock_line_command(line - 0.4, 0.0, line), 0.0)  # south: turn left
+        self.assertLessEqual(abs(dock_line_command(line + 5.0, 0.0, line)), 0.5)
+
+    def test_stall_detector_fires_only_after_standing_still_while_driving(self):
+        detector = StallDetector(window=1.5, movement=0.03)
+        position = (-5.6, -12.75)
+        self.assertFalse(detector.update(0.0, position, True))
+        self.assertFalse(detector.update(1.0, position, True))
+        self.assertTrue(detector.update(1.6, position, True))
+
+        moving = StallDetector()
+        for step in range(30):
+            self.assertFalse(moving.update(step * 0.1, (step * 0.05, 0.0), True))
+
+        idle = StallDetector()
+        idle.update(0.0, position, False)
+        self.assertFalse(idle.update(5.0, position, False))  # not driving: not a stall
+
+    def test_dock_touch_position_is_just_before_the_balls(self):
+        ball_x = DOCK["balls"][1][0]
+        self.assertTrue(ball_x - 0.4 < DOCK["touch_x"] < ball_x)
 
     def test_docking_command_and_coast(self):
         linear, angular = docking_command(0.2)

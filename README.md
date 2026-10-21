@@ -135,11 +135,15 @@ segmen. Menaikkan `max_ball_range_m` ke 12 m justru memperburuk (robot mengikuti
 gate yang jauh dan melewati gate berikutnya). Untuk menjalankan seluruh lintasan
 tersedia opsi `route_guidance:=true` (default mati, kontrol tetap murni visual):
 
-- Peta gate G01-G10 hanya dipakai saat tidak ada pasangan terlihat. Robot menuju
-  titik 4 m sebelum gate berikutnya, menghadap tengah gate, lalu vision mengambil
-  alih seperti biasa. Target maju ketika robot (odometri) melewati bidang gate
-  (`route_pass_margin` 0,3 m, `route_pass_lateral` 2,5 m). Setelah gate terakhir
-  robot berhenti (`FINISHED`).
+- Peta gate G01-G10 hanya dipakai saat tidak ada pasangan terlihat. Robot mengejar titik
+  di depannya sepanjang lintasan `robot -> titik masuk -> pra-pendekatan -> pusat gate`
+  (pure pursuit, jarak pandang 1,8 m). Titik pra-pendekatan 4 m sebelum pusat gate dan titik
+  masuk 2 m lagi di belakangnya pada garis tengah gate yang sama; sudut di titik masuk
+  dibulatkan oleh jarak pandang, sehingga robot tiba sudah sejajar gate tanpa berhenti dan
+  berputar di tempat (hanya target di belakang robot yang diputar di tempat). Perjalanan ke
+  titik foto G11/G12 dan ke dock memakai cara yang sama. Target maju ketika robot (odometri)
+  melewati bidang gate (`route_pass_margin` 0,3 m, `route_pass_lateral` 2,5 m). Setelah gate
+  terakhir robot menjalankan misi box dan docking di bawah.
 - Opsi ini memakai heading dari orientasi IMU (`use_imu_heading`, otomatis aktif
   bersama `route_guidance`) dan jarak dari odometri roda. Heading odometri roda
   menyimpang 0,2-0,3 rad dan posisi sampai beberapa meter setelah sapuan putar

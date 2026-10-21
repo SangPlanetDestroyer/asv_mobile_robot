@@ -21,6 +21,11 @@ CONTACT_DISTANCE = field.BALL_RADIUS + field.ROBOT_RADIUS
 MAX_STALL_SECONDS = 5.0       # standing still while not deliberately searching
 MAX_TRACK_FLIPS_PER_MIN = 20  # angular command sign changes while tracking
 MIN_STEP = 1e-4
+SHARP_TURN_ANGLE = 1.0        # rad of heading change ...
+SHARP_TURN_PATH = 1.0         # ... within this much path length counts as a sharp turn
+# steps where turning in place is the point (stop, face the box, photo, line up for the dock)
+PIVOT_OK_STEPS = ("G11:face", "G11:center", "G11:capture", "G12:face", "G12:center",
+                  "G12:capture", "G13:align")
 POINT_RADIUS = 0.6            # m, G11/G12: how close to the stop-and-turn point the photo is taken
 DOCK_STOP_BEFORE_PLANE = (0.35, 1.0)  # m, G13: base_link distance before the gate plane at the end
 PHOTO_MAX_BEARING = 0.35      # rad, box center vs the camera axis at the moment of the photo
@@ -43,6 +48,7 @@ def load_rows(path):
                 "yaw": float(raw["yaw"]), "v": float(raw["cmd_v"]), "w": float(raw["cmd_w"]),
                 "mode": raw["mode"], "state": raw["mission_state"], "event": raw["gate_event"],
                 "n_red": int(raw["n_red"]), "n_green": int(raw["n_green"]),
+                "step": raw.get("mission_step", ""),
             })
     return rows
 
@@ -141,6 +147,48 @@ def select_gates(gates, spec):
     first, _, last = spec.partition("-")
     ids = [g["id"] for g in gates]
     return gates[ids.index(first): ids.index(last or first) + 1]
+
+
+def sharp_turns(rows):
+    """Places where the heading changes by SHARP_TURN_ANGLE within SHARP_TURN_PATH of path length.
+
+    The photo stops (G11, G12) and the dock line-up turn in place on purpose; those rows are left
+    out and the measurement never bridges across them (a jump in heading between the rows before
+    and after a stop is not a corner). Returns a list of (t, x, y, turned_rad, path_m).
+    """
+    chunks, current = [], []
+    for row in rows:
+        if row.get("step") in PIVOT_OK_STEPS:
+            if current:
+                chunks.append(current)
+            current = []
+        else:
+            current.append(row)
+    if current:
+        chunks.append(current)
+
+    found = []
+    for steps in chunks:
+        start = 0
+        while start < len(steps) - 1:
+            total_path = 0.0
+            turned = 0.0
+            end = start
+            best = None
+            while end < len(steps) - 1 and total_path <= SHARP_TURN_PATH + 0.3:
+                a, b = steps[end], steps[end + 1]
+                total_path += math.dist((a["x"], a["y"]), (b["x"], b["y"]))
+                turned += math.atan2(math.sin(b["yaw"] - a["yaw"]), math.cos(b["yaw"] - a["yaw"]))
+                end += 1
+                if total_path <= SHARP_TURN_PATH and abs(turned) >= SHARP_TURN_ANGLE:
+                    best = (steps[start]["t"], steps[start]["x"], steps[start]["y"], turned, total_path)
+                    break
+            if best is not None:
+                found.append(best)
+                start = end  # do not report the same corner twice
+            else:
+                start += 1
+    return found
 
 
 def load_events(run):
@@ -254,6 +302,7 @@ def analyze(run_dir, gate_spec=None, mission=False):
     if mission:
         extra_checks, mission_details = mission_checks(run, rows)
         checks.update(extra_checks)
+        checks[f"no_sharp_turns_(>={SHARP_TURN_ANGLE}rad_in_{SHARP_TURN_PATH}m)"] = not sharp_turns(rows)
         dock = mission_details["G13"]
         passes.append(
             {"id": "G13", "passed": dock["passed"], "t": dock["t"], "offset": dock["offset"]}
@@ -275,6 +324,11 @@ def analyze(run_dir, gate_spec=None, mission=False):
         "path_length_m": round(path_length, 1),
         "final_state": final_state,
         "meta": meta,
+        "sharp_turns": [
+            {"t": round(t, 1), "x": round(x, 2), "y": round(y, 2), "turned_rad": round(a, 2),
+             "path_m": round(d, 2)}
+            for t, x, y, a, d in sharp_turns(rows)
+        ],
         "mission": mission_details,
         "checks": checks,
         "pass": all(checks.values()),
@@ -331,6 +385,10 @@ def render_report(s):
         f"- TRACK: {s['track_seconds']} s, angular rms {s['track_rms_w']} rad/s, "
         f"command sign flips {s['track_flips_per_min']}/min",
         f"- Stalls longer than {MAX_STALL_SECONDS} s: {s['stalls_s'] or 'none'}",
+        f"- Sharp turns (>= {SHARP_TURN_ANGLE} rad within {SHARP_TURN_PATH} m of path, photo stops "
+        f"excluded): {len(s['sharp_turns'])}"
+        + "".join(f"\n  - t={d['t']} s at ({d['x']}, {d['y']}): {d['turned_rad']} rad in {d['path_m']} m"
+                  for d in s["sharp_turns"]),
         f"- Final mission state: {s['final_state']}", "",
     ]
     return "\n".join(lines)

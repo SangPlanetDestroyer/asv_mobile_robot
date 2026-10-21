@@ -16,6 +16,7 @@ from std_msgs.msg import String
 from asv_gate_checkpoint import LEFT_LANE_GATES, GateCheckpointTracker, GateState
 from asv_mission_plan import (
     DOCK,
+    DOCK_APPROACH_DISTANCE,
     IMAGING_TARGETS,
     bearing_to,
     box_centering_command,
@@ -28,7 +29,7 @@ from asv_mission_plan import (
     heading_hold_command,
     pick_box,
 )
-from asv_pair_follower import PairFollower, guidance_to_gate
+from asv_pair_follower import PairFollower, gate_guidance, gate_path, polyline_carrot
 from asv_dead_reckoning import ImuDeadReckoner
 
 
@@ -342,7 +343,6 @@ class AsvMissionController(Node):
         self.route_pass_margin = self.get_parameter("route_pass_margin").value
         self.route_pass_lateral = self.get_parameter("route_pass_lateral").value
         self.route_next = 0
-        self.route_stage = "approach"
         # Photographing the boxes and docking after the last gate (needs route guidance).
         self.imaging_mission = self.route_guidance and bool(
             self.get_parameter("imaging_mission").value
@@ -608,20 +608,19 @@ class AsvMissionController(Node):
         """Opt-in hint for the search mode: where the next gate is, from the course map.
 
         Vision still does all centering; this only decides where to look when no pair is visible.
+        The robot follows a smooth path that arrives square to the gate (see gate_path).
         """
         if not getattr(self, "route_guidance", False) or self.position is None:
             return None
         self._update_route_progress()
         if self.route_next >= len(self.route):
             return None
-        error, distance, self.route_stage = guidance_to_gate(
+        return gate_guidance(
             self.route[self.route_next],
             self.position,
             self.heading,
-            self.route_stage,
             self.route_approach_distance,
         )
-        return error, distance
 
     def _update_route_progress(self):
         """Advance the route target once the robot is past a gate's plane, near its center.
@@ -640,7 +639,6 @@ class AsvMissionController(Node):
             if progress < self.route_pass_margin or lateral > self.route_pass_lateral:
                 return
             self.route_next += 1
-            self.route_stage = "approach"
             self.get_logger().info(
                 f"Route guidance: past {gate['id']}, next target index {self.route_next}"
             )
@@ -704,18 +702,14 @@ class AsvMissionController(Node):
         target = IMAGING_TARGETS[self.imaging_index]
         step = self.imaging_step
         if step == "travel":
-            waypoint = target["waypoints"][self.imaging_wp]
-            last = self.imaging_wp == len(target["waypoints"]) - 1
-            if self.distance_to(waypoint) > (0.3 if last else 0.6):
-                self.follow_target(waypoint)
+            reached, dropped = self.follow_waypoints(list(target["waypoints"][self.imaging_wp:]))
+            self.imaging_wp += dropped
+            if not reached:
                 return
-            if last:
-                self.get_logger().info(
-                    f"{target['id']}: berhenti di titik box {target['color']}, berputar menghadap box"
-                )
-                self._imaging_step("face", current_time)
-            else:
-                self.imaging_wp += 1
+            self.get_logger().info(
+                f"{target['id']}: berhenti di titik box {target['color']}, berputar menghadap box"
+            )
+            self._imaging_step("face", current_time)
             self.publish_stop()
         elif step == "face":
             error = normalize_angle(bearing_to(self.position, target["box"]) - self.heading)
@@ -795,9 +789,12 @@ class AsvMissionController(Node):
 
     def run_docking(self, current_time):
         if self.dock_step == "travel":
-            waypoint = DOCK["entry"]
-            if self.distance_to(waypoint) > 0.5:
-                self.follow_target(waypoint)
+            if self.distance_to(DOCK["entry"]) > 0.6:
+                error, distance = gate_guidance(
+                    DOCK["gate"], self.position, self.heading, DOCK_APPROACH_DISTANCE
+                )
+                path = gate_path(DOCK["gate"], self.position, DOCK_APPROACH_DISTANCE)
+                self.drive_to_carrot(polyline_carrot(path, 1.8), final=DOCK["entry"])
                 return
             self.dock_step = "align"
             self.publish_stop()
@@ -856,6 +853,45 @@ class AsvMissionController(Node):
             return
         self.publish_stop()
         self.set_state(MissionState.FINISHED, current_time)
+
+    def follow_waypoints(self, waypoints, final_radius=0.3, drop_radius=1.0, lookahead=1.8):
+        """Drive through waypoints on a rounded path; returns (reached the last one, dropped).
+
+        The robot chases a point `lookahead` ahead along robot -> remaining waypoints, so corners
+        are cut with a radius of about the lookahead instead of stopping to turn at each one.
+        """
+        dropped = 0
+        while len(waypoints) > 1 and self.distance_to(waypoints[0]) <= drop_radius:
+            waypoints = waypoints[1:]
+            dropped += 1
+        if self.distance_to(waypoints[-1]) <= final_radius:
+            return True, dropped
+        carrot = polyline_carrot([self.position, *waypoints], lookahead)
+        self.drive_to_carrot(carrot, final=waypoints[-1])
+        return False, dropped
+
+    def drive_to_carrot(self, carrot, final=None):
+        error = normalize_angle(
+            math.atan2(carrot[1] - self.position[1], carrot[0] - self.position[0]) - self.heading
+        )
+        self.heading_error = error
+        distance = math.dist(self.position, carrot)
+        if final is not None:
+            self.target_distance = self.distance_to(final)
+        scale = clamp(1.0 - abs(error) / 1.5, 0.3, 1.0)
+        if final is not None:
+            scale *= clamp(self.distance_to(final) / self.lookahead, 0.25, 1.0)
+        linear_speed, angular_speed = compute_drive_command(
+            self.cruise_speed,
+            scale,
+            max(distance, self.lookahead),
+            self.lookahead,
+            error,
+            self.angular_velocity,
+            self.max_angular_speed,
+            1.6,
+        )
+        self.publish_command(linear_speed, angular_speed)
 
     def follow_target(self, target):
         distance = self.distance_to(target)

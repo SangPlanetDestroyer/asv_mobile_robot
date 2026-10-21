@@ -160,6 +160,15 @@ terlewati. Posisi bola dibaca langsung dari file world.
   jarak 1-3,5 m, dan robot berhenti dalam 0,6 m dari titiknya). Robot juga tidak boleh menyentuh
   bola biru (jarak pusat robot ke pusat bola >= 0,35 m). Foto ada di `runs/<nama>/photos`.
   Pada overlay dan status live angka di samping G11/G12 adalah jarak ke titik, sedangkan G13 offset dari garis tengah seperti gate lain.
+- **Belokan halus**: antar-gate dulu robot menuju titik pra-pendekatan lalu berputar di
+  tempat menghadap pusat gate, dan di titik foto/dock berhenti lalu memutar. Kini tiap perjalanan
+  mengejar titik di depannya sepanjang poligon `robot -> masuk -> pra-pendekatan -> pusat`
+  (pure pursuit 1,8 m), sehingga sudutnya dibulatkan dan robot tiba sejajar gate. Metrik
+  "belokan tajam" (>= 1,0 rad dalam <= 1 m lintasan, titik foto G11/G12 dan penyelarasan dock
+  tidak dihitung): 2 per run (setelah G03 dan setelah G07) menjadi 0 di 4 dari 4 run, dan offset
+  gate maksimum turun dari 0,16-0,24 m ke 0,05-0,11 m. Catatan metrik: jendela pengukuran tidak
+  boleh menyambung melewati baris yang dikecualikan; lompatan heading antara baris sebelum dan
+  sesudah titik foto bukan belokan. Pada run misi lengkap, `analyze.py --mission` meminta nol belokan tajam.
 - **Kondisi pengujian**: hasil bergantung pada real-time factor karena vision
   berjalan di waktu dinding. Uji dengan kondisi sama (`--cpus 3`). Run tunggal bisa
   macet fisik di titik spawn (1 dari 14); ulangi bila `closest` besar dan `search s` nol.

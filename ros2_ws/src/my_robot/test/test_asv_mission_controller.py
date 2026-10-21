@@ -165,7 +165,6 @@ class DriveCommandTests(unittest.TestCase):
         controller = AsvMissionController.__new__(AsvMissionController)
         controller.route = route
         controller.route_next = 0
-        controller.route_stage = "face"
         controller.route_pass_margin = 0.3
         controller.route_pass_lateral = 2.5
         controller.get_logger = Mock()
@@ -177,7 +176,6 @@ class DriveCommandTests(unittest.TestCase):
         controller.position = (0.1, 0.5)  # past A
         controller._update_route_progress()
         self.assertEqual(controller.route_next, 1)
-        self.assertEqual(controller.route_stage, "approach")
 
         controller.position = (4.0, 5.6)  # past B's plane but 4 m to the side: not through B
         controller._update_route_progress()

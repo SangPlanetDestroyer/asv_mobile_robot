@@ -34,28 +34,33 @@ IMAGING_TARGETS = (
 
 DOCK_APPROACH_DISTANCE = 4.0  # same pre-approach distance as the route guidance between gates
 
+def build_dock(gate, balls):
+    """The dock (G13) for one field: the gate-form waypoint plus the geometry of the final run."""
+    center = gate_center(gate)
+    return {
+        "id": gate["id"],
+        "gate": gate,
+        "center": center,
+        # Entry point on the dock line, before the gate center along its direction, facing the dock.
+        "entry": gate_pre_approach(gate, DOCK_APPROACH_DISTANCE),
+        "heading": math.atan2(gate["direction"][1], gate["direction"][0]),
+        "line_y": center[1],
+        "balls": balls,
+        "ball_radius": 0.30,
+        # The robot stops this far (m) in front of the balls: from the widest point of the ball to
+        # the front of the robot (the camera is at the front). The balls are spheres centered 0.31 m
+        # up, so touching them at robot height happens at base_link x of about -5.57.
+        "stop_gap": 0.20,
+        "front_offset": 0.08,  # base_link origin to the front of the robot
+        # Vision steers the run only while the whole cluster is inside the field of view: at 2.5 m
+        # the outer edges are at +-25 deg of the 30 deg half FOV. Closer, the outer balls are cut by
+        # the image border, Hough centers them too far inward and the mean bearing is biased.
+        "vision_min_range": 2.5,
+    }
+
+
 # G13 is a gate-form waypoint (DOCK_GATE: pair + direction), like G01-G10.
-_DOCK_CENTER = gate_center(DOCK_GATE)
-DOCK = {
-    "id": DOCK_GATE["id"],
-    "gate": DOCK_GATE,
-    "center": _DOCK_CENTER,
-    # Entry point on the dock line, before the gate center along its direction, facing the dock.
-    "entry": gate_pre_approach(DOCK_GATE, DOCK_APPROACH_DISTANCE),
-    "heading": math.atan2(DOCK_GATE["direction"][1], DOCK_GATE["direction"][0]),
-    "line_y": _DOCK_CENTER[1],
-    "balls": ((-5.34, -11.95), (-5.34, -12.75), (-5.34, -13.70)),
-    "ball_radius": 0.30,
-    # The robot stops this far (m) in front of the balls: from the widest point of the ball to
-    # the front of the robot (the camera is at the front). The balls are spheres centered 0.31 m
-    # up, so touching them at robot height happens at base_link x of about -5.57.
-    "stop_gap": 0.20,
-    "front_offset": 0.08,  # base_link origin to the front of the robot
-    # Vision steers the run only while the whole cluster is inside the field of view: at 2.5 m the
-    # outer edges are at +-25 deg of the 30 deg half FOV. Closer, the outer balls are cut by the
-    # image border, Hough centers them too far inward and the mean bearing is biased.
-    "vision_min_range": 2.5,
-}
+DOCK = build_dock(DOCK_GATE, ((-5.34, -11.95), (-5.34, -12.75), (-5.34, -13.70)))
 
 
 # Boxes on the left field (center x, y, size x, y, z), from the world file, for the RViz markers.
@@ -84,14 +89,14 @@ def photo_info_topic(label):
     return f"{photo_topic(label)}/info"
 
 
-def mission_points():
+def mission_points(targets=IMAGING_TARGETS):
     """G11 and G12: the stop-and-turn points in front of the blue and green box.
 
     The robot stops there, turns to face the box and photographs it, so they are not gates
     with a left and right ball. G13 (the dock) is a gate-form waypoint, see DOCK_GATE.
     """
     points = []
-    for target in IMAGING_TARGETS:
+    for target in targets:
         stop = target["waypoints"][-1]
         points.append(
             {
@@ -105,10 +110,24 @@ def mission_points():
     return points
 
 
-def dock_stop_x(stop_gap=None):
-    """base_link x of the G13 stop: `stop_gap` meters before the widest point of the balls."""
-    gap = DOCK["stop_gap"] if stop_gap is None else stop_gap
-    return DOCK["center"][0] - DOCK["ball_radius"] - DOCK["front_offset"] - gap
+def dock_stop_point(stop_gap=None, dock=DOCK):
+    """base_link (x, y) of the G13 stop: `stop_gap` meters before the widest point of the balls."""
+    gap = dock["stop_gap"] if stop_gap is None else stop_gap
+    back = dock["ball_radius"] + dock["front_offset"] + gap
+    direction = dock["gate"]["direction"]
+    return dock["center"][0] - direction[0] * back, dock["center"][1] - direction[1] * back
+
+
+def dock_stop_x(stop_gap=None, dock=DOCK):
+    """base_link x of the G13 stop."""
+    return dock_stop_point(stop_gap, dock)[0]
+
+
+def dock_progress(position, dock, stop_gap=None):
+    """Meters the robot is past the G13 stop along the dock direction (negative = still short)."""
+    stop = dock_stop_point(stop_gap, dock)
+    direction = dock["gate"]["direction"]
+    return (position[0] - stop[0]) * direction[0] + (position[1] - stop[1]) * direction[1]
 
 
 def wrap(angle):
@@ -164,9 +183,14 @@ def docking_aim(blue_balls, window=1.0, minimum_balls=3):
     return bearing, nearest
 
 
-def dock_line_command(y, heading, line_y, look_ahead=1.5, gain=1.6, max_turn=0.5):
-    """Angular command that holds the robot on the dock line using the pose estimate."""
-    error = wrap(math.atan2(line_y - y, look_ahead) - heading)
+def dock_line_command(y, heading, line_y, look_ahead=1.5, gain=1.6, max_turn=0.5, direction_heading=0.0):
+    """Angular command that holds the robot on the dock line using the pose estimate.
+
+    The line is horizontal; `direction_heading` is 0 for a dock approached toward +x and pi for
+    one approached toward -x.
+    """
+    side = 1.0 if math.cos(direction_heading) >= 0.0 else -1.0
+    error = wrap(direction_heading + side * math.atan2(line_y - y, look_ahead) - heading)
     return clamp(gain * error, -max_turn, max_turn)
 
 

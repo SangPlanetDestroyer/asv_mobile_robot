@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Vision-only controller that drives between a red (left) and green (right) ball."""
+"""Vision-only controller that drives between a red and a green ball.
+
+On the left field red is on the robot's left and green on its right; on the right field the
+colors are the other way around (`left_color`).
+"""
 
 import math
 from enum import Enum
@@ -118,12 +122,14 @@ def pair_lateral_width(pair):
     """Distance between the two balls across the camera axis, in meters."""
     red_right = pair["red_range"] * math.tan(pair["red_bearing"])
     green_right = pair["green_range"] * math.tan(pair["green_bearing"])
-    return green_right - red_right
+    return abs(green_right - red_right)
 
 
-def pair_is_ordered(pair):
-    """Red must be left of green; an inverted pair is never driven through."""
-    return pair["red_bearing"] < pair["green_bearing"]
+def pair_is_ordered(pair, left_color="red"):
+    """The `left_color` ball must be left of the other one; an inverted pair is never driven through."""
+    if left_color == "red":
+        return pair["red_bearing"] < pair["green_bearing"]
+    return pair["green_bearing"] < pair["red_bearing"]
 
 
 class PairFollower:
@@ -152,7 +158,9 @@ class PairFollower:
         track_continuity_range=0.8,
         min_pair_width=0.9,
         max_pair_width=3.2,
+        left_color="red",
     ):
+        self.left_color = left_color
         self.cruise_speed = cruise_speed
         self.max_angular_speed = max_angular_speed
         self.steering_gain = steering_gain
@@ -209,7 +217,7 @@ class PairFollower:
         ordered = [
             pair
             for pair in pairs
-            if pair_is_ordered(pair)
+            if pair_is_ordered(pair, self.left_color)
             and self.min_pair_width <= pair_lateral_width(pair) <= self.max_pair_width
         ]
         if not ordered:
@@ -357,10 +365,15 @@ class PairFollower:
 
     def _search(self, dt):
         # The nearest ball has no partner in view: the gate center lies toward the missing ball,
-        # so turn in place that way (red alone -> missing green is on the right, green alone ->
-        # missing red on the left). Never creep forward blindly toward a ball already in view.
+        # so turn in place that way (the left-color ball alone -> the missing one is on the right,
+        # the right-color ball alone -> it is on the left). Never creep forward blindly toward a
+        # ball already in view.
         if self.unmatched_color is not None:
-            turn = -self.search_turn_speed if self.unmatched_color == "red" else self.search_turn_speed
+            turn = (
+                -self.search_turn_speed
+                if self.unmatched_color == self.left_color
+                else self.search_turn_speed
+            )
             return 0.0, turn
 
         if self.guide is not None:

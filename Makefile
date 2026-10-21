@@ -1,4 +1,6 @@
 SHELL := /bin/zsh
+# Lapangan arena: left (default) atau right (cermin), mis. make rviz FIELD=right
+FIELD ?= left
 .DEFAULT_GOAL := help
 
 .PHONY: help build test headless gazebo-gui rviz motion-test-gui python-gui field \
@@ -15,11 +17,12 @@ help:
 	  '  make motion-test-gui Jalankan loop tes gerak di Gazebo + dashboard' \
 	  '  make python-gui  Jalankan dashboard monitor Python (Tkinter)' \
 	  '  make field       Jalankan world lapangan tanpa robot' \
+	  '  (headless, gazebo-gui, rviz menerima FIELD=right untuk lapangan kanan)' \
 	  '' \
 	  'Lab simulasi (Docker, merekam + menganalisis otomatis, lihat sim_lab/README.md):' \
 	  '  make lab-build                       Build image lab (sekali)' \
 	  '  make lab-test                        Unit test di container' \
-	  '  make lab-run NAME=x [ARGS="..."]      Satu skenario, mis. ARGS="--duration 120 --gates G01-G03"' \
+	  '  make lab-run NAME=x [ARGS="..."]      Satu skenario, mis. ARGS="--duration 120 --gates G01-G03" atau ARGS="--field right"' \
 	  '  make lab-suite [TAG=x]               7 skenario regresi + tabel hasil' \
 	  '  make lab-analyze NAME=x [GATES=A-B] [MISSION=1]  Ulangi analisis run yang sudah ada' \
 	  '  make lab-stream [NAME=x] [PORT=8081] Simulasi terbaik + live view MJPEG di http://<server>:PORT/'
@@ -31,13 +34,13 @@ test:
 	source /opt/ros/jazzy/setup.zsh && cd ros2_ws/src/my_robot && PYTHONPATH=.:$$PYTHONPATH /usr/bin/python3 -m unittest discover -s test -p 'test_*.py' -v
 
 headless:
-	./scripts/run_asv_robot.zsh
+	./scripts/run_asv_robot.zsh field:=$(FIELD)
 
 gazebo-gui:
-	./scripts/run_asv_robot.zsh gui:=true
+	./scripts/run_asv_robot.zsh gui:=true field:=$(FIELD)
 
 rviz:
-	./scripts/run_asv_robot.zsh gui:=true rviz:=true
+	./scripts/run_asv_robot.zsh gui:=true rviz:=true field:=$(FIELD)
 
 motion-test-gui:
 	./scripts/run_asv_robot.zsh gui:=true enable_mission_controller:=false enable_motion_test:=true

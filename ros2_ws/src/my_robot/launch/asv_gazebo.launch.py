@@ -1,4 +1,5 @@
 import os
+import tempfile
 from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
@@ -9,9 +10,9 @@ from launch.actions import (
     OpaqueFunction,
     SetEnvironmentVariable,
 )
-from launch.conditions import IfCondition, UnlessCondition
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
@@ -26,6 +27,7 @@ def generate_launch_description():
     enable_mission_controller = LaunchConfiguration("enable_mission_controller")
     enable_motion_test = LaunchConfiguration("enable_motion_test")
     gui = LaunchConfiguration("gui")
+    field = LaunchConfiguration("field")
     spawn_x = LaunchConfiguration("spawn_x")
     spawn_y = LaunchConfiguration("spawn_y")
     spawn_yaw = LaunchConfiguration("spawn_yaw")
@@ -37,26 +39,28 @@ def generate_launch_description():
         ),
     )
 
-    gz_sim_headless = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            PathJoinSubstitution(
-                [FindPackageShare("ros_gz_sim"), "launch", "gz_sim.launch.py"]
+    def gz_sim_action(context):
+        """Start Gazebo on the world; on the right field the overhead camera moves over it."""
+        world = world_path
+        if field.perform(context) == "right":
+            text = world_path.read_text(encoding="utf-8")
+            moved = text.replace("<pose>-15 0 22 0 1.5708 1.5708</pose>", "<pose>15 0 22 0 1.5708 1.5708</pose>")
+            world = Path(tempfile.gettempdir()) / "asv_field_right.world"
+            world.write_text(moved, encoding="utf-8")
+        gui_enabled = gui.perform(context) == "true"
+        gz_args = f"-r {world}" if gui_enabled else f"-r -s --headless-rendering {world}"
+        return [
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(
+                    PathJoinSubstitution(
+                        [FindPackageShare("ros_gz_sim"), "launch", "gz_sim.launch.py"]
+                    )
+                ),
+                launch_arguments={"gz_args": gz_args}.items(),
             )
-        ),
-        launch_arguments={
-            "gz_args": f"-r -s --headless-rendering {world_path}"
-        }.items(),
-        condition=UnlessCondition(gui),
-    )
-    gz_sim_gui = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            PathJoinSubstitution(
-                [FindPackageShare("ros_gz_sim"), "launch", "gz_sim.launch.py"]
-            )
-        ),
-        launch_arguments={"gz_args": f"-r {world_path}"}.items(),
-        condition=IfCondition(gui),
-    )
+        ]
+
+    gz_sim = OpaqueFunction(function=gz_sim_action)
 
     robot_state_publisher = Node(
         package="robot_state_publisher",
@@ -106,7 +110,7 @@ def generate_launch_description():
                 executable="asv_mission_controller",
                 name="asv_mission_controller",
                 output="screen",
-                parameters=[*parameter_sets, {"spawn_pose": spawn_pose}],
+                parameters=[*parameter_sets, {"spawn_pose": spawn_pose, "field": field.perform(context)}],
             )
         ]
 
@@ -160,20 +164,30 @@ def generate_launch_description():
             float(spawn_y.perform(context)),
             float(spawn_yaw.perform(context)),
         ]
+        config = rviz_config
+        if field.perform(context) == "right":
+            # same layout, the top-down view centered over the right field
+            config = Path(tempfile.gettempdir()) / "asv_right.rviz"
+            config.write_text(
+                rviz_config.read_text(encoding="utf-8").replace("      X: -15\n", "      X: 15\n"),
+                encoding="utf-8",
+            )
         return [
             Node(
                 package=package_name,
                 executable="asv_rviz_publisher",
                 name="asv_rviz_publisher",
                 output="screen",
-                parameters=[{"use_sim_time": True, "spawn_pose": spawn_pose}],
+                parameters=[
+                    {"use_sim_time": True, "spawn_pose": spawn_pose, "field": field.perform(context)}
+                ],
             ),
             Node(
                 package="rviz2",
                 executable="rviz2",
                 name="rviz2",
                 output="log",
-                arguments=["-d", str(rviz_config)],
+                arguments=["-d", str(config)],
                 parameters=[{"use_sim_time": True}],
             ),
         ]
@@ -221,7 +235,11 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
-            DeclareLaunchArgument("spawn_x", default_value="-4.47"),
+            DeclareLaunchArgument("field", default_value="left"),
+            DeclareLaunchArgument(
+                "spawn_x",
+                default_value=PythonExpression(["'4.47' if '", field, "' == 'right' else '-4.47'"]),
+            ),
             DeclareLaunchArgument("spawn_y", default_value="-11.0"),
             DeclareLaunchArgument("spawn_yaw", default_value="1.5708"),
             DeclareLaunchArgument("rviz", default_value="false"),
@@ -231,8 +249,7 @@ def generate_launch_description():
             DeclareLaunchArgument("enable_motion_test", default_value="false"),
             DeclareLaunchArgument("gui", default_value="false"),
             gazebo_resource_path,
-            gz_sim_headless,
-            gz_sim_gui,
+            gz_sim,
             robot_state_publisher,
             spawn_robot,
             *bridge_nodes,

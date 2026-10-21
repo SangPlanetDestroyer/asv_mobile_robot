@@ -412,7 +412,8 @@ class Recorder(Node):
             self.det_file.flush()
         if "G13" not in self.passes and self.status.get("state") == "FINISHED":
             gate = self.dock_gate
-            before_plane = gate["center"][0] - x  # the dock gate faces east
+            direction = gate["direction"]
+            before_plane = -((x - gate["center"][0]) * direction[0] + (y - gate["center"][1]) * direction[1])
             if 0.35 <= before_plane <= 1.0:
                 self.passes["G13"] = (round(elapsed, 1), round(field.gate_offset((x, y), gate), 2))
         if self.stop_on_finish and self.status.get("state") in ("FINISHED", "FAIL_SAFE"):
@@ -439,6 +440,7 @@ class Recorder(Node):
             "robot_camera_hz_sim": round(camera_hz, 2),
             "top_frames": self.top_frames,
             "stop_reason": self.finished_reason,
+            "field": field.SIDE,
         }, indent=2))
 
 

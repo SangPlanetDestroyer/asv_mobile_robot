@@ -99,6 +99,7 @@ class GateCheckpointTracker:
         pass_line_clearance=0.6,
         maximum_cross_track=0.65,
         pass_confirm_frames=3,
+        left_color="red",
     ):
         if expected_gate_count <= 0 or expected_gate_count > len(expected_gates):
             raise ValueError("expected_gate_count must fit the expected gate list")
@@ -107,6 +108,7 @@ class GateCheckpointTracker:
 
         self.expected_gates = tuple(expected_gates[:expected_gate_count])
         self.expected_gate_count = expected_gate_count
+        self.left_color = left_color
         self.centered_bearing = centered_bearing
         self.maximum_pair_vertical_delta = maximum_pair_vertical_delta
         self.minimum_pair_width = minimum_pair_width
@@ -218,28 +220,30 @@ class GateCheckpointTracker:
             self.last_event = "confirming_gate_line_crossing"
         return None
 
-    @staticmethod
-    def _pair_order_is_inverted(pair):
+    def _left_right_x(self, pair):
+        """Camera x of the ball that belongs on the left and of the one that belongs on the right."""
         red_x = pair.get("red_x")
         green_x = pair.get("green_x")
+        return (red_x, green_x) if self.left_color == "red" else (green_x, red_x)
+
+    def _pair_order_is_inverted(self, pair):
+        left_x, right_x = self._left_right_x(pair)
         return (
-            red_x is not None
-            and green_x is not None
-            and (red_x > 0.0 or green_x < 0.0)
+            left_x is not None
+            and right_x is not None
+            and (left_x > 0.0 or right_x < 0.0)
         )
 
-    @staticmethod
-    def _pair_order_is_correct(pair):
+    def _pair_order_is_correct(self, pair):
         if pair is None:
             return False
-        red_x = pair.get("red_x")
-        green_x = pair.get("green_x")
+        left_x, right_x = self._left_right_x(pair)
         return (
             pair.get("inferred_color") is None
-            and red_x is not None
-            and green_x is not None
-            and red_x < 0.0
-            and green_x > 0.0
+            and left_x is not None
+            and right_x is not None
+            and left_x < 0.0
+            and right_x > 0.0
         )
 
     @classmethod

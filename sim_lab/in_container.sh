@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs inside the lab container: build, launch the simulation, record, analyze.
-# Environment: RUN_NAME DURATION SPAWN_X SPAWN_Y SPAWN_YAW
+# Environment: RUN_NAME DURATION SPAWN_X SPAWN_Y SPAWN_YAW [FIELD=left|right]
 set -o pipefail
 source /opt/ros/jazzy/setup.bash
 set -u
@@ -11,6 +11,7 @@ set +u
 source /tmp/install/setup.bash
 set -u
 export GZ_SIM_RESOURCE_PATH=/ws
+export ASV_FIELD=${FIELD:-left}
 # Optional experiment hook: sed expressions applied to the installed URDF only (repo stays untouched).
 if [ -n "${URDF_SED:-}" ]; then
     URDF=$(find /tmp/install -name robot.urdf | head -1)
@@ -53,7 +54,7 @@ PY
 fi
 CONTROLLER=true
 [ "${SCENARIO:-course}" = "plant" ] && CONTROLLER=false
-ros2 launch my_robot asv_gazebo.launch.py spawn_x:=${SPAWN_X} spawn_y:=${SPAWN_Y} spawn_yaw:=${SPAWN_YAW} \
+ros2 launch my_robot asv_gazebo.launch.py field:=${ASV_FIELD} spawn_x:=${SPAWN_X} spawn_y:=${SPAWN_Y} spawn_yaw:=${SPAWN_YAW} \
     enable_mission_controller:=${CONTROLLER} ${CONTROLLER_PARAMS:+controller_params:=$CONTROLLER_PARAMS} ${VISION_PARAMS_FILE:+vision_params:=$VISION_PARAMS_FILE} >"$OUT/launch.log" 2>&1 &
 LAUNCH_PID=$!
 

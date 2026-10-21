@@ -13,17 +13,16 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image, Imu
 from std_msgs.msg import String
 
-from asv_gate_checkpoint import LEFT_LANE_GATES, GateCheckpointTracker, GateState
+from asv_field_layout import field_dock_stop, get_field
+from asv_gate_checkpoint import GateCheckpointTracker, GateState
 from asv_mission_plan import (
-    DOCK,
     DOCK_APPROACH_DISTANCE,
-    IMAGING_TARGETS,
     bearing_to,
     box_centering_command,
     StallDetector,
     dock_line_command,
     docking_aim,
-    dock_stop_x,
+    dock_progress,
     docking_command,
     face_command,
     heading_hold_command,
@@ -191,12 +190,11 @@ def pair_order_correction_turn(scan_direction, scan_speed=0.25):
     return -scan_speed if scan_direction > 0 else scan_speed
 
 
-def unmatched_color_search_turn(color, scan_speed=0.25):
-    if color == "red":
-        return -scan_speed
-    if color == "green":
-        return scan_speed
-    return None
+def unmatched_color_search_turn(color, scan_speed=0.25, left_color="red"):
+    """Turn toward the missing partner: right when the left-color ball is alone, else left."""
+    if color is None:
+        return None
+    return -scan_speed if color == left_color else scan_speed
 
 
 def gate_search_turn(
@@ -282,6 +280,7 @@ class AsvMissionController(Node):
         self.declare_parameter("require_vision_for_tasks", False)
         self.declare_parameter("expected_gate_count", 10)
         self.declare_parameter("spawn_pose", [-4.47, -11.0, 1.5708])
+        self.declare_parameter("field", "left")  # left | right: gate tables and the color side
 
         self.waypoints = self._pair_parameter("waypoints")
         self.surface_pose = self._pair_parameter("surface_imaging_pose")[0]
@@ -302,8 +301,13 @@ class AsvMissionController(Node):
         if len(spawn_pose) != 3:
             raise ValueError("Parameter spawn_pose harus berisi x,y,yaw")
         self.spawn_pose = tuple(float(value) for value in spawn_pose)
+        self.field = get_field(self.get_parameter("field").value)
+        self.dock = self.field["dock"]
+        self.imaging_targets = self.field["imaging_targets"]
         self.gate_tracker = GateCheckpointTracker(
-            expected_gate_count=self.get_parameter("expected_gate_count").value
+            expected_gate_count=self.get_parameter("expected_gate_count").value,
+            expected_gates=self.field["gates"],
+            left_color=self.field["left_color"],
         )
 
         self.use_imu_heading = (
@@ -337,10 +341,11 @@ class AsvMissionController(Node):
             pass_range=self.get_parameter("pair_pass_range").value,
             exit_clearance=self.get_parameter("pair_exit_clearance").value,
             search_turn_direction=self.get_parameter("search_turn_direction").value,
+            left_color=self.field["left_color"],
         )
         self.route_guidance = bool(self.get_parameter("route_guidance").value)
         self.route_approach_distance = self.get_parameter("route_approach_distance").value
-        self.route = tuple(LEFT_LANE_GATES[: self.gate_tracker.expected_gate_count])
+        self.route = tuple(self.field["gates"][: self.gate_tracker.expected_gate_count])
         self.route_pass_margin = self.get_parameter("route_pass_margin").value
         self.route_pass_lateral = self.get_parameter("route_pass_lateral").value
         self.route_next = 0
@@ -348,7 +353,8 @@ class AsvMissionController(Node):
         self.imaging_mission = self.route_guidance and bool(
             self.get_parameter("imaging_mission").value
         )
-        self.dock_stop_x = dock_stop_x(self.get_parameter("dock_stop_gap").value)
+        self.dock_stop_gap = self.get_parameter("dock_stop_gap").value
+        self.dock_stop = field_dock_stop(self.field, self.dock_stop_gap)
         self.photo_settle_time = self.get_parameter("photo_settle_time").value
         self.photo_timeout = self.get_parameter("photo_timeout").value
         self.imaging_center_timeout = self.get_parameter("imaging_center_timeout").value
@@ -691,9 +697,9 @@ class AsvMissionController(Node):
         if not getattr(self, "mission_active", False):
             return "route"
         if self.state == MissionState.DOCKING:
-            return f"{DOCK['id']}:{self.dock_step}"
+            return f"{self.dock['id']}:{self.dock_step}"
         if self.state in (MissionState.UNDERWATER_IMAGING, MissionState.SURFACE_IMAGING):
-            target = IMAGING_TARGETS[self.imaging_index]
+            target = self.imaging_targets[self.imaging_index]
             return f"{target['id']}:{self.imaging_step}"
         return "done"
 
@@ -723,7 +729,7 @@ class AsvMissionController(Node):
         self._start_imaging_target(current_time)
 
     def _start_imaging_target(self, current_time):
-        target = IMAGING_TARGETS[self.imaging_index]
+        target = self.imaging_targets[self.imaging_index]
         self.imaging_step = "travel"
         self.imaging_wp = 0
         self.imaging_step_start = current_time
@@ -743,7 +749,7 @@ class AsvMissionController(Node):
         self.centered_since = None
 
     def run_imaging(self, current_time):
-        target = IMAGING_TARGETS[self.imaging_index]
+        target = self.imaging_targets[self.imaging_index]
         step = self.imaging_step
         if step == "travel":
             reached, dropped = self.follow_waypoints(list(target["waypoints"][self.imaging_wp:]))
@@ -815,7 +821,7 @@ class AsvMissionController(Node):
             else:
                 return
             self.imaging_index += 1
-            if self.imaging_index < len(IMAGING_TARGETS):
+            if self.imaging_index < len(self.imaging_targets):
                 self._start_imaging_target(current_time)
             else:
                 self.begin_docking(current_time)
@@ -833,18 +839,18 @@ class AsvMissionController(Node):
 
     def run_docking(self, current_time):
         if self.dock_step == "travel":
-            if self.distance_to(DOCK["entry"]) > 0.6:
+            if self.distance_to(self.dock["entry"]) > 0.6:
                 error, distance = gate_guidance(
-                    DOCK["gate"], self.position, self.heading, DOCK_APPROACH_DISTANCE
+                    self.dock["gate"], self.position, self.heading, DOCK_APPROACH_DISTANCE
                 )
-                path = gate_path(DOCK["gate"], self.position, DOCK_APPROACH_DISTANCE)
+                path = gate_path(self.dock["gate"], self.position, DOCK_APPROACH_DISTANCE)
                 self.plan_points = path
-                self.drive_to_carrot(polyline_carrot(path, 1.8), final=DOCK["entry"])
+                self.drive_to_carrot(polyline_carrot(path, 1.8), final=self.dock["entry"])
                 return
             self.dock_step = "align"
             self.publish_stop()
         elif self.dock_step == "align":
-            error = normalize_angle(DOCK["heading"] - self.heading)
+            error = normalize_angle(self.dock["heading"] - self.heading)
             angular, done = face_command(error, tolerance=0.06)
             if done:
                 self.dock_step = "final"
@@ -860,8 +866,8 @@ class AsvMissionController(Node):
 
         The line comes from the pose estimate (IMU heading, error a few centimeters). Vision only
         steers when the whole cluster of three balls is in view; with one or two the mean bearing
-        pulls the robot toward the edge of the cluster. The run ends at the stop position (x past
-        dock_stop_x, a small gap before the balls) or when blocked: wheel odometry stops
+        pulls the robot toward the edge of the cluster. The run ends at the dock stop (a small gap
+        before the balls) or when blocked: wheel odometry stops
         advancing against an obstacle, so the pose estimate not moving while driving forward
         means the robot is touching something.
         """
@@ -870,7 +876,7 @@ class AsvMissionController(Node):
             if self._vision_is_fresh(current_time)
             else None
         )
-        if aim is not None and aim[1] >= DOCK["vision_min_range"]:
+        if aim is not None and aim[1] >= self.dock["vision_min_range"]:
             # Aim at the middle of the three balls and remember that direction as a world yaw.
             angular = docking_command(aim[0])[1]
             self.dock_heading_ref = normalize_angle(self.heading - aim[0])
@@ -880,15 +886,19 @@ class AsvMissionController(Node):
             # The pose estimate has drifted a few decimeters by now and would pull the robot off it.
             angular = heading_hold_command(self.dock_heading_ref, self.heading)
         else:
-            angular = dock_line_command(self.position[1], self.heading, DOCK["line_y"])
-        self.plan_points = [self.position, (self.dock_stop_x, DOCK["line_y"])]
-        speed = 0.3 if self.position[0] < self.dock_stop_x - 0.8 else 0.2
-        pushed_in = self.position[0] >= self.dock_stop_x
+            angular = dock_line_command(
+                self.position[1], self.heading, self.dock["line_y"],
+                direction_heading=self.dock["heading"],
+            )
+        self.plan_points = [self.position, self.dock_stop]
+        progress = dock_progress(self.position, self.dock, self.dock_stop_gap)
+        speed = 0.3 if progress < -0.8 else 0.2
+        pushed_in = progress >= 0.0
         blocked = self.dock_stall.update(current_time, self.position, speed > 0.0)
         travelled = math.dist(self.position, self.dock_start_position)
         if pushed_in or blocked:
             self.get_logger().info(
-                f"{DOCK['id']}: posisi akhir tercapai di depan bola biru "
+                f"{self.dock['id']}: posisi akhir tercapai di depan bola biru "
                 f"({'berhenti di jarak aman' if pushed_in else 'terblokir'}, x={self.position[0]:.2f}, "
                 f"vision={getattr(self, 'dock_vision_seen', False)})"
             )
@@ -965,6 +975,7 @@ class AsvMissionController(Node):
     def search_for_visible_gate_color(self, gate):
         angular_speed = unmatched_color_search_turn(
             self.gate_tracker.unmatched_nearest_color,
+            left_color=self.field["left_color"],
         )
         if angular_speed is None:
             if self.gate_tracker.state == GateState.SEARCH:

@@ -19,6 +19,7 @@ setup(
         "asv_rviz_publisher",
         "asv_course_markers",
         "asv_dead_reckoning",
+        "asv_field_layout",
         "asv_vision",
     ],
     data_files=[

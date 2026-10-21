@@ -15,6 +15,9 @@ from std_msgs.msg import String
 from asv_gate_checkpoint import GateCheckpointTracker, GateState
 
 
+PAIR_REACQUISITION_GRACE_SECONDS = 2.0
+
+
 class MissionState(Enum):
     WAIT_FOR_SENSORS = "WAIT_FOR_SENSORS"
     FOLLOW_ROUTE = "FOLLOW_ROUTE"
@@ -140,6 +143,26 @@ def compute_drive_command(
         max_angular_speed,
     )
     return linear_speed, angular_command
+
+
+def apply_pair_centering_correction(angular_speed, pair, max_angular_speed):
+    if pair is None:
+        return angular_speed
+    correction = clamp(-1.2 * pair["bearing"], -0.5, 0.5)
+    return clamp(
+        angular_speed + correction,
+        -max_angular_speed,
+        max_angular_speed,
+    )
+
+
+def pair_reacquisition_status(pair_lost_since, current_time):
+    if pair_lost_since is None:
+        pair_lost_since = current_time
+    should_continue = (
+        current_time - pair_lost_since < PAIR_REACQUISITION_GRACE_SECONDS
+    )
+    return pair_lost_since, should_continue
 
 
 def gate_navigation_target(
@@ -290,6 +313,7 @@ class AsvMissionController(Node):
         self.cross_track_error = 0.0
         self.heading_error = 0.0
         self.target_distance = 0.0
+        self.pair_lost_since = None
         self.search_scan_direction = 1
         self.search_scanning = False
         self.search_scan_gate_index = 0
@@ -451,18 +475,27 @@ class AsvMissionController(Node):
                 pass_tracking=self.gate_tracker.pass_tracking,
             )
             if gate_state == GateState.SEARCH:
+                self.pair_lost_since = None
                 if self.gate_tracker.partial_pair_blocked:
                     self.search_for_visible_gate_color(gate)
                 elif self.distance_to(target) < self.gate_staging_tolerance:
                     self.face_gate_direction(gate)
                 else:
                     self.follow_target(target)
-            elif self.gate_tracker.partial_pair_blocked:
-                self.search_for_visible_gate_color(gate)
-            elif target is not None:
-                self.follow_target(target)
             else:
-                self.publish_stop()
+                observed_pair = (
+                    self.gate_tracker.last_observed_pair
+                    if self._vision_is_fresh(current_time)
+                    else None
+                )
+                if observed_pair is None:
+                    self.continue_straight_while_reacquiring_pair(current_time)
+                else:
+                    self.pair_lost_since = None
+                    if target is not None:
+                        self.follow_target(target, observed_pair=observed_pair)
+                    else:
+                        self.publish_stop()
             return
 
         elif self.state == MissionState.SURFACE_IMAGING:
@@ -472,7 +505,7 @@ class AsvMissionController(Node):
         elif self.state == MissionState.DOCKING:
             self.handle_docking(current_time)
 
-    def follow_target(self, target):
+    def follow_target(self, target, observed_pair=None):
         distance = self.distance_to(target)
         target_heading = math.atan2(target[1] - self.position[1], target[0] - self.position[0])
         heading_error = normalize_angle_prefer_left(target_heading - self.heading)
@@ -489,10 +522,34 @@ class AsvMissionController(Node):
             self.max_angular_speed,
             self.turn_in_place_threshold,
         )
+        angular_speed = apply_pair_centering_correction(
+            angular_speed,
+            observed_pair,
+            self.max_angular_speed,
+        )
 
         command = Twist()
         command.linear.x = linear_speed
         command.angular.z = angular_speed
+        self.cmd_pub.publish(command)
+
+    def continue_straight_while_reacquiring_pair(self, current_time):
+        if self.pair_lost_since is None:
+            self.pair_lost_since = (
+                self.last_vision_time
+                if self.last_vision_time is not None
+                else current_time
+            )
+        self.pair_lost_since, should_continue = pair_reacquisition_status(
+            self.pair_lost_since,
+            current_time,
+        )
+        if not should_continue:
+            self.publish_stop()
+            return
+
+        command = Twist()
+        command.linear.x = self.cruise_speed
         self.cmd_pub.publish(command)
 
     def search_for_visible_gate_color(self, gate):

@@ -1,14 +1,19 @@
 import math
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from asv_gate_checkpoint import GateState
 from asv_mission_controller import (
+    AsvMissionController,
+    apply_pair_centering_correction,
     compute_drive_command,
     gate_navigation_target,
     gate_search_turn,
     normalize_angle,
     normalize_angle_prefer_left,
     pair_order_correction_turn,
+    pair_reacquisition_status,
     unmatched_color_search_turn,
 )
 
@@ -57,6 +62,84 @@ class DriveCommandTests(unittest.TestCase):
         _, angular_speed = self.command_for_heading(2.0)
 
         self.assertEqual(angular_speed, self.parameters["max_angular_speed"])
+
+    def test_pair_centering_turns_toward_pair_midpoint(self):
+        right_pair_correction = apply_pair_centering_correction(
+            0.0,
+            {"bearing": 0.2},
+            self.parameters["max_angular_speed"],
+        )
+        left_pair_correction = apply_pair_centering_correction(
+            0.0,
+            {"bearing": -0.2},
+            self.parameters["max_angular_speed"],
+        )
+
+        self.assertLess(right_pair_correction, 0.0)
+        self.assertGreater(left_pair_correction, 0.0)
+
+    def test_pair_centering_correction_preserves_route_turn_and_is_capped(self):
+        corrected_turn = apply_pair_centering_correction(
+            0.3,
+            {"bearing": -0.1},
+            self.parameters["max_angular_speed"],
+        )
+        capped_turn = apply_pair_centering_correction(
+            1.1,
+            {"bearing": -0.8},
+            self.parameters["max_angular_speed"],
+        )
+
+        self.assertGreater(corrected_turn, 0.3)
+        self.assertEqual(capped_turn, self.parameters["max_angular_speed"])
+
+    def test_pair_centering_is_inactive_without_a_valid_pair(self):
+        self.assertEqual(
+            apply_pair_centering_correction(0.25, None, 1.2),
+            0.25,
+        )
+
+    def test_pair_reacquisition_allows_straight_motion_for_two_seconds(self):
+        lost_since, should_continue = pair_reacquisition_status(None, 5.0)
+        self.assertEqual(lost_since, 5.0)
+        self.assertTrue(should_continue)
+
+        _, should_continue = pair_reacquisition_status(lost_since, 6.999)
+        self.assertTrue(should_continue)
+        _, should_continue = pair_reacquisition_status(lost_since, 7.0)
+        self.assertFalse(should_continue)
+
+    def test_pair_loss_publishes_straight_command_during_grace_period(self):
+        controller = AsvMissionController.__new__(AsvMissionController)
+        controller.pair_lost_since = None
+        controller.last_vision_time = 5.0
+        controller.cruise_speed = 0.55
+        controller.cmd_pub = Mock()
+        command = SimpleNamespace(
+            linear=SimpleNamespace(x=0.0),
+            angular=SimpleNamespace(z=0.0),
+        )
+
+        with patch("asv_mission_controller.Twist", return_value=command):
+            controller.continue_straight_while_reacquiring_pair(5.5)
+
+        controller.cmd_pub.publish.assert_called_once_with(command)
+        self.assertEqual(command.linear.x, 0.55)
+        self.assertEqual(command.angular.z, 0.0)
+        self.assertEqual(controller.pair_lost_since, 5.0)
+
+    def test_pair_loss_publishes_stop_after_two_seconds(self):
+        controller = AsvMissionController.__new__(AsvMissionController)
+        controller.pair_lost_since = 5.0
+        controller.last_vision_time = 5.0
+        controller.cruise_speed = 0.55
+        controller.publish_stop = Mock()
+        controller.cmd_pub = Mock()
+
+        controller.continue_straight_while_reacquiring_pair(7.0)
+
+        controller.publish_stop.assert_called_once_with()
+        controller.cmd_pub.publish.assert_not_called()
 
     def test_reverse_heading_tie_always_prefers_left(self):
         self.assertEqual(normalize_angle_prefer_left(math.pi - 0.04), math.pi)

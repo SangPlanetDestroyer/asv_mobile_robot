@@ -305,7 +305,62 @@ Visualization Manager:
       Value: TopDownOrtho (rviz_default_plugins)
       X: -15
       Y: 0
-  Saved: ~
+    Saved:
+      - Class: rviz_default_plugins/TopDownOrtho
+        Angle: 0
+        Enable Stereo Rendering:
+          Stereo Eye Separation: 0.06
+          Stereo Focal Distance: 1
+          Swap Stereo Eyes: false
+          Value: false
+        Invert Z Axis: false
+        Name: Atas (2D)
+        Near Clip Distance: 0.01
+        Scale: 24
+        Target Frame: <Fixed Frame>
+        Value: TopDownOrtho (rviz_default_plugins)
+        X: -15
+        Y: 0
+      - Class: rviz_default_plugins/Orbit
+        Distance: 48
+        Enable Stereo Rendering:
+          Stereo Eye Separation: 0.06
+          Stereo Focal Distance: 1
+          Swap Stereo Eyes: false
+          Value: false
+        Focal Point:
+          X: -15
+          Y: 0
+          Z: 0
+        Focal Shape Fixed Size: true
+        Focal Shape Size: 0.05
+        Invert Z Axis: false
+        Name: 3D miring (seluruh lapangan)
+        Near Clip Distance: 0.01
+        Pitch: 0.85
+        Target Frame: <Fixed Frame>
+        Value: Orbit (rviz_default_plugins)
+        Yaw: 4.71
+      - Class: rviz_default_plugins/ThirdPersonFollower
+        Distance: 14
+        Enable Stereo Rendering:
+          Stereo Eye Separation: 0.06
+          Stereo Focal Distance: 1
+          Swap Stereo Eyes: false
+          Value: false
+        Focal Point:
+          X: 0
+          Y: 0
+          Z: 0
+        Focal Shape Fixed Size: true
+        Focal Shape Size: 0.05
+        Invert Z Axis: false
+        Name: 3D ikut robot
+        Near Clip Distance: 0.01
+        Pitch: 0.55
+        Target Frame: base_link
+        Value: ThirdPersonFollower (rviz_default_plugins)
+        Yaw: 3.14
 Window Geometry:
   Displays:
     collapsed: false

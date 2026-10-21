@@ -16,6 +16,8 @@ from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, Pyth
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
+from asv_rviz_config import prepare_config
+
 
 def generate_launch_description():
     package_name = "my_robot"
@@ -153,6 +155,7 @@ def generate_launch_description():
     vision_node = OpaqueFunction(function=vision_action)
 
     rviz = LaunchConfiguration("rviz")
+    view = LaunchConfiguration("view")
     rviz_config = package_share / "rviz" / "asv.rviz"
 
     def rviz_action(context):
@@ -164,14 +167,14 @@ def generate_launch_description():
             float(spawn_y.perform(context)),
             float(spawn_yaw.perform(context)),
         ]
-        config = rviz_config
-        if field.perform(context) == "right":
-            # same layout, the top-down view centered over the right field
-            config = Path(tempfile.gettempdir()) / "asv_right.rviz"
-            config.write_text(
-                rviz_config.read_text(encoding="utf-8").replace("      X: -15\n", "      X: 15\n"),
-                encoding="utf-8",
-            )
+        # the saved configuration for this field, starting in the requested view (top | orbit | follow)
+        config = Path(tempfile.gettempdir()) / "asv_rviz_run.rviz"
+        config.write_text(
+            prepare_config(
+                rviz_config.read_text(encoding="utf-8"), field.perform(context), view.perform(context)
+            ),
+            encoding="utf-8",
+        )
         return [
             Node(
                 package=package_name,
@@ -243,6 +246,7 @@ def generate_launch_description():
             DeclareLaunchArgument("spawn_y", default_value="-11.0"),
             DeclareLaunchArgument("spawn_yaw", default_value="1.5708"),
             DeclareLaunchArgument("rviz", default_value="false"),
+            DeclareLaunchArgument("view", default_value="top"),
             DeclareLaunchArgument("controller_params", default_value=""),
             DeclareLaunchArgument("vision_params", default_value=""),
             DeclareLaunchArgument("enable_mission_controller", default_value="true"),

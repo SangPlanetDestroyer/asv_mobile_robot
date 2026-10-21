@@ -246,6 +246,15 @@ make rviz        # robot + GUI Gazebo + RViz dengan rviz/asv.rviz
 # atau: ros2 launch my_robot asv_gazebo.launch.py rviz:=true
 ```
 
+Tampilan awal dipilih dengan `view` (atau `make rviz VIEW=...`); ketiganya juga tersimpan di panel Views dan
+bisa dipilih dari RViz kapan saja:
+
+| `view` | Tampilan | Gambar |
+|---|---|---|
+| `top` (default) | atas 2D (TopDownOrtho) | `images/rviz/rviz-G13.png` |
+| `orbit` | 3D miring melihat seluruh lapangan (Orbit) | `images/rviz/rviz-3d-miring.png` |
+| `follow` | 3D di belakang robot, mengikutinya (ThirdPersonFollower, frame `base_link`) | `images/rviz/rviz-3d-ikut-robot.png` |
+
 `rviz:=true` menyalakan `asv_rviz_publisher` dan RViz dengan konfigurasi `rviz/asv.rviz`. Fixed frame
 adalah `field` (koordinat world file, sama dengan tabel gate dan controller), tampilan dari atas.
 Yang ditampilkan:

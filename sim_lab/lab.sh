@@ -22,7 +22,8 @@ Usage:
   sim_lab/lab.sh analyze [--gates A-B] [--mission] NAME...  Re-run the analysis on recorded runs
   sim_lab/lab.sh build-rviz                 Build the optional RViz image (asv-lab-rviz)
   sim_lab/lab.sh rviz-snapshot [OUT.png] [WAIT_S]  Run the mission with RViz under Xvfb, save a screenshot
-                                            (GATES=G03,G07,G13 saves OUT-<gate>.png as each gate is passed)
+                                            (GATES=G03,G07,G13 saves OUT-<gate>.png as each gate is passed,
+                                            FIELD=right for the right field, VIEW=orbit|follow for a 3D view)
   sim_lab/lab.sh test                       Run the package unit tests in the container
   sim_lab/lab.sh gui-snapshot RUN [OUT.png] Render the monitor GUI with the photos of RUN (a mission run)
 USAGE
@@ -97,9 +98,9 @@ rviz-snapshot)
     docker image inspect "$rimage" >/dev/null 2>&1 || { echo "image $rimage missing, run: sim_lab/lab.sh build-rviz" >&2; exit 1; }
     out=${2:-sim_lab/runs/rviz.png}; wait_s=${3:-190}
     mkdir -p "$(dirname "$out")"
-    docker run --rm --name asv_lab_rviz --cpus 6 --user "$(id -u):$(id -g)" --gpus all -e NVIDIA_DRIVER_CAPABILITIES=all \
+    docker run --rm --name "asv_lab_rviz_$RANDOM" --cpus 6 --user "$(id -u):$(id -g)" --gpus all -e NVIDIA_DRIVER_CAPABILITIES=all \
         -e HOME=/tmp/h -e GZ_IP=127.0.0.1 -e GZ_PARTITION=asv_lab_rviz -e ROS_DOMAIN_ID=$(( (RANDOM % 100) + 101 )) \
-        -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST -e OUT="/ws/$out" -e WAIT="$wait_s" -e GATES="${GATES:-}" -e FIELD="${FIELD:-left}" \
+        -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST -e OUT="/ws/$out" -e WAIT="$wait_s" -e GATES="${GATES:-}" -e FIELD="${FIELD:-left}" -e VIEW="${VIEW:-top}" \
         -v "$PWD:/ws" --entrypoint bash "$rimage" /ws/sim_lab/in_container_rviz.sh
     ;;
 gui-snapshot)

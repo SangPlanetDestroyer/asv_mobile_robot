@@ -171,7 +171,7 @@ class GateCheckpointTrackerTests(unittest.TestCase):
             colors["red"][0]["estimated_range_m"] + 1.0
         )
 
-        candidates = self.tracker._candidate_pairs(
+        candidates = self.tracker.candidate_pairs(
             colors, self.position, self.heading
         )
 
@@ -183,11 +183,21 @@ class GateCheckpointTrackerTests(unittest.TestCase):
             colors["red"][0]["estimated_range_m"] + 1.001
         )
 
-        candidates = self.tracker._candidate_pairs(
+        candidates = self.tracker.candidate_pairs(
             colors, self.position, self.heading
         )
 
         self.assertEqual(candidates, [])
+
+    def test_visual_pair_candidates_are_independent_of_checkpoint_progress(self):
+        colors = gate_detections(self.position, self.heading)
+        self.tracker.gate_index = self.tracker.expected_gate_count
+
+        candidates = self.tracker.candidate_pairs(
+            colors, self.position, self.heading
+        )
+
+        self.assertEqual(len(candidates), 1)
 
     def test_missing_ball_rejects_pair_until_both_colors_are_visible(self):
         colors = gate_detections(self.position, self.heading)

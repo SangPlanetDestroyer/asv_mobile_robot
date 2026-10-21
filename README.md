@@ -77,6 +77,13 @@ Topic kamera yang tersedia adalah `/camera/image_raw` dan
 `/camera/camera_info`. Robot menerima perintah gerak melalui `/cmd_vel`.
 Eksperimen reinforcement learning dipisahkan di `reinforcement-learning/`.
 
+World juga memuat kamera atas statis (`/top_camera/image_raw`, 1000x1000 px di
+ketinggian 22 m di atas lapangan kiri) untuk analisis. Friction caster
+dideklarasikan lewat `<gazebo reference>` di URDF karena blok `<surface>` di
+dalam `<collision>` URDF diabaikan konverter; dengan friction default, caster
+mengerem putaran sehingga yaw hanya ~35% dari perintah. `wheel_separation`
+DiffDrive juga disamakan dengan geometri roda (0,136 m).
+
 Kontrol gerak aktif menggunakan pasangan bola merah-hijau dari kamera secara
 langsung (`asv_pair_follower.py`); daftar waypoint dan gate G01-G10 tidak
 menentukan target gerak. Pasangan yang valid harus lolos pemeriksaan geometri
@@ -87,23 +94,31 @@ dipertahankan antar-frame, sehingga pasangan lain yang sedikit lebih dekat
 tidak langsung merebut target.
 
 Hukum kontrol memakai posisi bola di kerangka kamera: lateral = jarak * tan
-(bearing), maju = jarak. Titik tengah dan normal bidang gate dihitung dari
-kedua bola, lalu robot mengarah ke titik di garis tengah gate sedikit sebelum
-titik tengah (`carrot`, 20% jarak). Error arah difilter low-pass, dikurangi
-deadband lembut 0,02 rad, dan dikalikan gain 1,6 sehingga `angular.z`
-kontinu tanpa lompatan. Kecepatan maju turun sampai 35% saat error besar,
-tetapi tidak pernah berhenti selama pasangan terlihat.
+(bearing), maju = jarak. Robot mengarah langsung ke titik tengah kedua bola.
+Error arah difilter low-pass, dikurangi deadband lembut 0,02 rad, dan
+dikalikan gain 1,6 sehingga `angular.z` kontinu tanpa lompatan. Kecepatan maju
+turun sampai 35% saat error besar, tetapi tidak pernah berhenti selama pasangan
+terlihat. Mengarah ke titik di depan titik tengah pada garis normal gate
+("carrot") sudah dicoba dan dibuang: normal dihitung dari selisih dua estimasi
+jarak sehingga terlalu noisy, dan di simulasi semua ukuran carrot memperburuk
+pemusatan (lihat `sim_lab/README.md`).
 
 Saat pasangan hilang robot tidak langsung berhenti:
 
 - `COAST`: bila pasangan hilang pada jarak <= 2,4 m (`pair_pass_range`), robot
-  lurus sejauh jarak terakhir + 0,6 m (`pair_exit_clearance`) agar benar-benar
-  melewati gate, karena kedua bola keluar dari FOV sekitar 1,5 m sebelum gate.
-  Bila hilang lebih jauh (dropout deteksi), robot lurus 0,6 detik saja.
-- `SEARCH`: tanpa pasangan, robot maju 1,5 m, lalu menyapu di tempat
-  (kiri, kanan, tengah; arah pertama `search_turn_direction`, default kiri
-  karena lintasan berputar berlawanan arah jarum jam), dan mengulang.
-  Setelah melewati gate, sapuan dimulai lebih dulu sebelum maju.
+  lurus melewati gate karena kedua bola keluar dari FOV sekitar 1,5 m sebelum
+  gate. Pasangan yang lebih jauh dari gate yang sedang dilewati (yaitu gate
+  berikutnya) diabaikan sampai robot hampir mencapai bidang gate
+  (`pair_exit_clearance`, -0,1 m); tanpa itu robot memotong tikungan gate saat ini.
+  Robot tetap lurus sampai 0,5 m melewati bidang gate bila tidak ada pasangan baru.
+  Bila hilang lebih jauh (dropout deteksi), steering terakhir dipertahankan dan
+  dikurangi bertahap selama 0,8 detik.
+- `SEARCH`: bila bola terdekat tidak punya pasangan di kamera (selisih jarak
+  merah-hijau terdekat > 1 m), robot memutar di tempat ke arah pasangannya
+  (hanya merah terdekat: putar kanan, hanya hijau terdekat: putar kiri) dan tidak
+  maju. Bila tidak ada bola sama sekali, robot maju 1,5 m lalu menyapu di tempat
+  (kiri, kanan, tengah, memakai heading odometri; arah pertama
+  `search_turn_direction`, default kiri) dan mengulang.
 
 Data deteksi yang lebih tua dari 0,6 detik dianggap hilang. Odometer stale,
 timeout misi, dan pelanggaran geofence tetap memicu `FAIL_SAFE`. Mode dan
@@ -113,8 +128,11 @@ error kontrol tersedia di `/asv/monitoring` sebagai `follow_mode` dan
 `cruise_speed`, dan `max_angular_speed`.
 
 Batasan: jarak antar-segmen lintasan (G03 ke G04 dan G07 ke G08, sekitar
-9-10 m) melebihi batas deteksi 5 m, sehingga `SEARCH` murni visual belum
+9-10 m) melebihi batas deteksi 5 m, sehingga pencarian murni visual belum
 menjembatani tikungan tersebut.
+
+Lab simulasi headless dengan kamera atas dan analisis otomatis tersedia di
+`sim_lab/` (lihat `sim_lab/README.md`).
 
 Gate tracker masih memperbarui data diagnostik berdasarkan urutan gate kiri,
 tetapi state `SEARCH`/`DRIVE`, waypoint, dan checkpoint-nya tidak lagi
@@ -150,6 +168,11 @@ make gazebo-gui   # jalankan robot dengan GUI Gazebo
 make motion-test-gui # loop tes gerak + dashboard, hentikan dengan Ctrl+C
 make python-gui   # jalankan dashboard monitor Python
 ```
+
+Target `make lab-*` menjalankan lab simulasi di Docker yang merekam dan
+menganalisis otomatis (`lab-build`, `lab-test`, `lab-run NAME=x`, `lab-suite`,
+`lab-analyze NAME=x`); `make headless` dan `make gazebo-gui` hanya menjalankan
+simulasi tanpa merekam. Detail di `sim_lab/README.md`.
 
 `make headless` dan `make gazebo-gui` masing-masing membangun package sebelum
 launch. Dashboard Python menampilkan kamera, odometri, status misi, dan jumlah

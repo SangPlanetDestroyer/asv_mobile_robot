@@ -66,7 +66,8 @@ class DriveCommandTests(unittest.TestCase):
         controller = AsvMissionController.__new__(AsvMissionController)
         controller.state = MissionState.FOLLOW_ROUTE
         controller.gate_tracker = SimpleNamespace(
-            candidate_pairs=Mock(return_value=[])
+            candidate_pairs=Mock(return_value=[]),
+            nearest_unmatched_color=Mock(return_value=None),
         )
         controller.vision_detections = {}
         controller.position = (0.0, 0.0)
@@ -82,7 +83,9 @@ class DriveCommandTests(unittest.TestCase):
         with patch("asv_mission_controller.Twist", return_value=command):
             controller.run_state(1.0)
 
-        controller.pair_follower.update.assert_called_once_with(1.0, [], 0.9)
+        controller.pair_follower.update.assert_called_once_with(
+            1.0, [], 0.9, heading=0.0, unmatched_color=None
+        )
         self.assertEqual(command.linear.x, 0.3)
 
     def test_visual_pair_control_waits_for_first_vision_message(self):
@@ -98,7 +101,8 @@ class DriveCommandTests(unittest.TestCase):
         pairs = [{"range": 2.0}]
         controller = AsvMissionController.__new__(AsvMissionController)
         controller.gate_tracker = SimpleNamespace(
-            candidate_pairs=Mock(return_value=pairs)
+            candidate_pairs=Mock(return_value=pairs),
+            nearest_unmatched_color=Mock(return_value=None),
         )
         controller.vision_detections = {"red": [], "green": []}
         controller.position = (0.0, 0.0)
@@ -116,7 +120,9 @@ class DriveCommandTests(unittest.TestCase):
         with patch("asv_mission_controller.Twist", return_value=command):
             controller.follow_visual_pair(1.0)
 
-        controller.pair_follower.update.assert_called_once_with(1.0, pairs, 0.95)
+        controller.pair_follower.update.assert_called_once_with(
+            1.0, pairs, 0.95, heading=0.0, unmatched_color=None
+        )
         controller.cmd_pub.publish.assert_called_once_with(command)
         self.assertEqual(command.linear.x, 0.5)
         self.assertEqual(command.angular.z, -0.2)

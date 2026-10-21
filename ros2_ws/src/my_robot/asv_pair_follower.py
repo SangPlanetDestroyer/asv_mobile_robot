@@ -15,8 +15,8 @@ def clamp(value, minimum, maximum):
     return max(minimum, min(value, maximum))
 
 
-def pair_geometry(pair):
-    """Midpoint and gate-plane normal in the camera frame (right, forward).
+def pair_midpoint(pair):
+    """Midpoint of the pair in the camera frame as (right, forward).
 
     Range is the depth estimated from the ball diameter, so the lateral offset
     of each ball is depth * tan(bearing). Bearings are positive to the right.
@@ -25,32 +25,23 @@ def pair_geometry(pair):
     green_depth = pair["green_range"]
     red_right = red_depth * math.tan(pair["red_bearing"])
     green_right = green_depth * math.tan(pair["green_bearing"])
-    mid_right = (red_right + green_right) / 2.0
-    mid_forward = (red_depth + green_depth) / 2.0
-    base_right = green_right - red_right
-    base_forward = green_depth - red_depth
-    width = math.hypot(base_right, base_forward)
-    if width <= 1e-6:
-        normal = (0.0, 1.0)
-    else:
-        normal = (-base_forward / width, base_right / width)
-    return (mid_right, mid_forward), normal, width
+    return (red_right + green_right) / 2.0, (red_depth + green_depth) / 2.0
 
 
-def pair_aim_error(pair, normal_weight=1.0, carrot_fraction=0.2, max_carrot=1.0):
-    """Heading error toward a carrot point on the gate centerline.
+def pair_aim_error(pair):
+    """Heading error toward the midpoint of the pair; positive means it is to the right.
 
-    Positive means the aim point is to the right of the camera axis. The carrot
-    sits before the midpoint along the gate normal, so the robot lines up with
-    the centerline instead of cutting straight at the midpoint at a slant.
+    Aiming straight at the midpoint is deliberate. Offsetting the aim point along the gate
+    normal ("carrot") needs the normal, which comes from the difference of the two range
+    estimates and is too noisy: in simulation every carrot size made centering worse
+    (see sim_lab/README.md).
     """
-    (mid_right, mid_forward), normal, _ = pair_geometry(pair)
-    carrot = clamp(
-        carrot_fraction * math.hypot(mid_right, mid_forward), 0.0, max_carrot
-    ) * normal_weight
-    aim_right = mid_right - carrot * normal[0]
-    aim_forward = mid_forward - carrot * normal[1]
-    return math.atan2(aim_right, max(aim_forward, 0.05))
+    mid_right, mid_forward = pair_midpoint(pair)
+    return math.atan2(mid_right, max(mid_forward, 0.05))
+
+
+def fresh_colors(measurement_time, now, stale_after):
+    return measurement_time is None or now - measurement_time <= stale_after
 
 
 def pair_is_ordered(pair):
@@ -70,8 +61,10 @@ class PairFollower:
         measurement_smoothing=0.4,
         stale_after=0.6,
         pass_range=2.4,
-        exit_clearance=0.6,
-        dropout_grace=0.6,
+        exit_clearance=-0.1,
+        pass_clearance=0.5,
+        reacquire_tolerance=0.8,
+        dropout_grace=0.8,
         coast_speed_scale=0.8,
         search_speed=0.3,
         search_turn_speed=0.5,
@@ -91,6 +84,8 @@ class PairFollower:
         self.stale_after = stale_after
         self.pass_range = pass_range
         self.exit_clearance = exit_clearance
+        self.pass_clearance = pass_clearance
+        self.reacquire_tolerance = reacquire_tolerance
         self.dropout_grace = dropout_grace
         self.coast_speed_scale = coast_speed_scale
         self.search_speed = search_speed
@@ -110,15 +105,20 @@ class PairFollower:
         self.error = 0.0
         self.filtered_error = None
         self.last_range = None
+        self.last_angular = 0.0
         self.ever_tracked = False
         self.lost_travel = 0.0
         self.lost_time = 0.0
         self.coast_distance = 0.0
+        self.coast_end = 0.0
         self.search_turn = 0.0
         self.search_direction = self.search_turn_direction
         self.search_sweeping = False
         self.search_phase = 0
         self.search_advance = 0.0
+        self.search_origin_heading = None
+        self.heading = None
+        self.unmatched_color = None
 
     def select_pair(self, pairs):
         ordered = [pair for pair in pairs if pair_is_ordered(pair)]
@@ -140,12 +140,20 @@ class PairFollower:
                 return closest
         return min(ordered, key=lambda pair: pair["range"])
 
-    def update(self, now, pairs, measurement_time=None):
+    def update(self, now, pairs, measurement_time=None, heading=None, unmatched_color=None):
         dt = 0.0 if self.last_time is None else clamp(now - self.last_time, 0.0, 0.2)
         self.last_time = now
+        self.heading = heading
+        self.unmatched_color = (
+            unmatched_color
+            if fresh_colors(measurement_time, now, self.stale_after)
+            else None
+        )
 
         fresh = measurement_time is None or now - measurement_time <= self.stale_after
         pair = self.select_pair(pairs) if fresh else None
+        if pair is not None and self._is_next_gate_while_passing(pair):
+            pair = None
         new_measurement = measurement_time is None or (
             measurement_time != self.last_measurement_time
         )
@@ -155,6 +163,28 @@ class PairFollower:
         if pair is not None:
             return self._track(pair, new_measurement, dt)
         return self._lost(dt)
+
+    def _is_next_gate_while_passing(self, pair):
+        """While driving through a gate, a farther pair is the next gate, not the one being passed.
+
+        Both balls leave the FOV ~1.5 m before the gate, exactly when the next gate (1-2 m
+        behind it) becomes visible. Steering to it early cuts the corner of the current gate.
+        """
+        if self.last_range is None:
+            return False
+        if self.mode == FollowMode.TRACK:
+            if self.last_range > self.pass_range:
+                return False
+            remaining = self.last_range
+        elif (
+            self.mode == FollowMode.COAST
+            and self.coast_distance > 0.0
+            and self.lost_travel < self.coast_distance
+        ):
+            remaining = max(self.last_range - self.lost_travel, 0.0)
+        else:
+            return False
+        return pair["range"] > remaining + self.reacquire_tolerance
 
     def _track(self, pair, new_measurement, dt):
         self.mode = FollowMode.TRACK
@@ -176,7 +206,7 @@ class PairFollower:
                 alpha = self.measurement_smoothing
                 self.filtered_error += alpha * (raw - self.filtered_error)
         self.error = self.filtered_error
-        (_, mid_forward), _, _ = pair_geometry(pair)
+        _, mid_forward = pair_midpoint(pair)
         self.last_range = mid_forward
 
         shaped = math.copysign(
@@ -190,6 +220,7 @@ class PairFollower:
         scale = clamp(
             1.0 - abs(self.error) / self.slow_error, self.min_speed_scale, 1.0
         )
+        self.last_angular = angular
         return self.cruise_speed * scale, angular
 
     def _lost(self, dt):
@@ -197,8 +228,9 @@ class PairFollower:
         if previous_mode == FollowMode.TRACK:
             passing = self.last_range is not None and self.last_range <= self.pass_range
             self.coast_distance = (
-                self.last_range + self.exit_clearance if passing else 0.0
+                max(self.last_range + self.exit_clearance, 0.0) if passing else 0.0
             )
+            self.coast_end = self.last_range + self.pass_clearance if passing else 0.0
             self.lost_travel = 0.0
             self.lost_time = 0.0
             self.mode = FollowMode.COAST
@@ -210,25 +242,45 @@ class PairFollower:
             self.lost_time += dt
             self.lost_travel += speed * dt
             if self.coast_distance > 0.0:
-                finished = self.lost_travel >= self.coast_distance
+                # Straight through the gate; farther pairs are accepted once past coast_distance,
+                # but keep going until the gate plane is really behind the robot.
+                finished = self.lost_travel >= self.coast_end
+                angular = 0.0
             else:
+                # Detection dropout far from the gate: keep steering the way we were, fading out.
                 finished = self.lost_time >= self.dropout_grace
+                angular = self.last_angular * (1.0 - self.lost_time / self.dropout_grace)
             if not finished:
-                return speed, 0.0
+                return speed, angular
             self.mode = FollowMode.SEARCH
             self.search_turn = 0.0
             self.search_phase = 0
             self.search_advance = 0.0
+            self.search_origin_heading = None
             self.search_sweeping = self.ever_tracked
             self.search_direction = self.search_turn_direction
 
         return self._search(dt)
 
     def _search(self, dt):
+        # The nearest ball has no partner in view: the gate center lies toward the missing ball,
+        # so turn in place that way (red alone -> missing green is on the right, green alone ->
+        # missing red on the left). Never creep forward blindly toward a ball already in view.
+        if self.unmatched_color is not None:
+            turn = -self.search_turn_speed if self.unmatched_color == "red" else self.search_turn_speed
+            return 0.0, turn
+
         if self.search_sweeping:
             target = self.search_direction * self.search_sweep * (
                 (1.0, -1.0, 0.0)[self.search_phase]
             )
+            if self.heading is not None:
+                if self.search_origin_heading is None:
+                    self.search_origin_heading = self.heading
+                self.search_turn = math.atan2(
+                    math.sin(self.heading - self.search_origin_heading),
+                    math.cos(self.heading - self.search_origin_heading),
+                )
             remaining = target - self.search_turn
             if abs(remaining) <= 0.05:
                 self.search_phase += 1
@@ -238,7 +290,8 @@ class PairFollower:
                     self.search_advance = 0.0
                 return 0.0, 0.0
             angular = math.copysign(self.search_turn_speed, remaining)
-            self.search_turn += angular * dt
+            if self.heading is None:
+                self.search_turn += angular * dt
             return 0.0, angular
 
         self.search_advance += self.search_speed * dt
@@ -246,4 +299,5 @@ class PairFollower:
             self.search_sweeping = True
             self.search_phase = 0
             self.search_turn = 0.0
+            self.search_origin_heading = None
         return self.search_speed, 0.0

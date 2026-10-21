@@ -243,7 +243,7 @@ class AsvMissionController(Node):
         self.declare_parameter("max_angular_speed", 1.2)
         self.declare_parameter("pair_steering_gain", 1.6)
         self.declare_parameter("pair_pass_range", 2.4)
-        self.declare_parameter("pair_exit_clearance", 0.6)
+        self.declare_parameter("pair_exit_clearance", -0.1)
         self.declare_parameter("search_turn_direction", 1.0)
         self.declare_parameter("turn_in_place_threshold", 0.35)
         self.declare_parameter("geofence", [-28.5, 28.5, -13.5, 13.5])
@@ -469,6 +469,10 @@ class AsvMissionController(Node):
             current_time,
             candidates,
             self.last_vision_time,
+            heading=self.heading,
+            unmatched_color=self.gate_tracker.nearest_unmatched_color(
+                self.vision_detections
+            ),
         )
         command = Twist()
         command.linear.x = linear_speed

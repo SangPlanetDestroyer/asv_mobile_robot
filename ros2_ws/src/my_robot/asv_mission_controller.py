@@ -25,6 +25,7 @@ from asv_mission_plan import (
     dock_stop_x,
     docking_command,
     face_command,
+    heading_hold_command,
     pick_box,
 )
 from asv_pair_follower import PairFollower, guidance_to_gate
@@ -366,6 +367,7 @@ class AsvMissionController(Node):
         self.dock_last_position = None
         self.dock_start_position = None
         self.dock_vision_seen = False
+        self.dock_heading_ref = None
         self.dock_stall = StallDetector()
         self.search_scan_direction = 1
         self.search_scanning = False
@@ -786,13 +788,14 @@ class AsvMissionController(Node):
         self.dock_last_position = None
         self.dock_start_position = None
         self.dock_vision_seen = False
+        self.dock_heading_ref = None
         self.dock_stall.reset()
         self.set_state(MissionState.DOCKING, current_time)
         self.get_logger().info("Menuju bola biru di dock")
 
     def run_docking(self, current_time):
         if self.dock_step == "travel":
-            waypoint = DOCK["waypoints"][0]
+            waypoint = DOCK["entry"]
             if self.distance_to(waypoint) > 0.5:
                 self.follow_target(waypoint)
                 return
@@ -825,9 +828,15 @@ class AsvMissionController(Node):
             if self._vision_is_fresh(current_time)
             else None
         )
-        if aim is not None:
+        if aim is not None and aim[1] >= DOCK["vision_min_range"]:
+            # Aim at the middle of the three balls and remember that direction as a world yaw.
             angular = docking_command(aim[0])[1]
+            self.dock_heading_ref = normalize_angle(self.heading - aim[0])
             self.dock_vision_seen = True
+        elif self.dock_heading_ref is not None:
+            # Too close for the whole cluster to be in view: keep the last vision-aligned heading.
+            # The pose estimate has drifted a few decimeters by now and would pull the robot off it.
+            angular = heading_hold_command(self.dock_heading_ref, self.heading)
         else:
             angular = dock_line_command(self.position[1], self.heading, DOCK["line_y"])
         speed = 0.3 if self.position[0] < self.dock_stop_x - 0.8 else 0.2

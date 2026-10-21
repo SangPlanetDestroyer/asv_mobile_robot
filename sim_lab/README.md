@@ -150,14 +150,16 @@ terlewati. Posisi bola dibaca langsung dari file world.
   Kapasitas dinaikkan 10x; misi lengkap butuh sekitar 195 detik sejak run dimulai.
 - **Docking**: bidikan dari deteksi bola sebagian (satu atau dua dari tiga) menarik robot
   ke tepi cluster (keluar geofence di y=-13,54). Kini memegang garis y=-12,75 dengan
-  estimasi pose, vision hanya bila ketiga bola terlihat; selesai di titik berhenti G13
-  (0,20 m di depan bola, x = -5,92) atau bila terblokir. Bola berpusat 0,31 m di atas lantai sehingga di ketinggian robot jangkauannya
+  estimasi pose, vision hanya bila ketiga bola terlihat dan arah bidikannya dipertahankan setelah
+  bola terluar keluar dari FOV (estimasi pose melenceng sekitar 0,2 m pada detik ke-190);
+  selesai di titik berhenti G13 (0,20 m di depan bola, x = -5,92) atau bila terblokir. Bola berpusat 0,31 m di atas lantai sehingga di ketinggian robot jangkauannya
   hanya sekitar 0,15 m: kontak terjadi pada jarak pusat robot-pusat bola sekitar 0,23-0,30 m.
 - **Misi lengkap (G01-G13)**: `--params route_guidance=true` otomatis memakai `--mission`
-  pada analisis: G11/G12 dinilai dari foto (box terlihat, dalam 0,35 rad dari sumbu kamera,
-  jarak 1-3,5 m, dan robot berhenti dalam 0,6 m dari titiknya), G13 dari posisi akhir
-  (dalam 0,45 m dari titik akhir) dan tidak menyentuh bola biru (jarak pusat robot ke pusat bola >= 0,35 m). Foto ada di `runs/<nama>/photos`.
-  Angka di samping G11-G13 pada overlay dan status live adalah jarak ke titik, bukan offset.
+  pada analisis. G13 masuk tabel gate seperti G01-G10 (offset dari garis tengah pasangan
+  bola biru terluar, robot harus berhenti 0,35-1,0 m sebelum bidang gate); G11/G12 dinilai dari foto (box terlihat, dalam 0,35 rad dari sumbu kamera,
+  jarak 1-3,5 m, dan robot berhenti dalam 0,6 m dari titiknya). Robot juga tidak boleh menyentuh
+  bola biru (jarak pusat robot ke pusat bola >= 0,35 m). Foto ada di `runs/<nama>/photos`.
+  Pada overlay dan status live angka di samping G11/G12 adalah jarak ke titik, sedangkan G13 offset dari garis tengah seperti gate lain.
 - **Kondisi pengujian**: hasil bergantung pada real-time factor karena vision
   berjalan di waktu dinding. Uji dengan kondisi sama (`--cpus 3`). Run tunggal bisa
   macet fisik di titik spawn (1 dari 14); ulangi bila `closest` besar dan `search s` nol.

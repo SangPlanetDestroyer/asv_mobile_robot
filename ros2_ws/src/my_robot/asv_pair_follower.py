@@ -40,6 +40,22 @@ def pair_aim_error(pair):
     return math.atan2(mid_right, max(mid_forward, 0.05))
 
 
+def gate_center(gate):
+    return (
+        (gate["red"][0] + gate["green"][0]) / 2.0,
+        (gate["red"][1] + gate["green"][1]) / 2.0,
+    )
+
+
+def gate_pre_approach(gate, distance):
+    """The point `distance` before the gate center along its travel direction."""
+    center = gate_center(gate)
+    return (
+        center[0] - gate["direction"][0] * distance,
+        center[1] - gate["direction"][1] * distance,
+    )
+
+
 def guidance_to_gate(gate, position, heading, stage, approach_distance=4.0, arrive_radius=0.6):
     """Heading error and distance toward the next gate, for search when no pair is in view.
 
@@ -48,15 +64,8 @@ def guidance_to_gate(gate, position, heading, stage, approach_distance=4.0, arri
     it so the vision pair comes into view square to the gate. Positive error = target on the
     left (counter-clockwise). Returns (error, distance, stage).
     """
-    center = (
-        (gate["red"][0] + gate["green"][0]) / 2.0,
-        (gate["red"][1] + gate["green"][1]) / 2.0,
-    )
-    direction = gate["direction"]
-    pre_approach = (
-        center[0] - direction[0] * approach_distance,
-        center[1] - direction[1] * approach_distance,
-    )
+    center = gate_center(gate)
+    pre_approach = gate_pre_approach(gate, approach_distance)
     if stage == "approach" and math.dist(position, pre_approach) <= arrive_radius:
         stage = "face"
     target = pre_approach if stage == "approach" else center

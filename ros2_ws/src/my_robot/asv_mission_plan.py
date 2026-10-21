@@ -9,6 +9,9 @@ at the three blue balls beside the dock.
 
 import math
 
+from asv_gate_checkpoint import DOCK_GATE
+from asv_pair_follower import gate_center, gate_pre_approach
+
 # Order along the track: the blue box comes first, then the green box (see the picture). The
 # path follows the red line drawn on the stream screenshot: down the west side, under the blue
 # box (photo facing north), then above the green box (photo facing south), then along the bottom.
@@ -29,12 +32,18 @@ IMAGING_TARGETS = (
     },
 )
 
+DOCK_APPROACH_DISTANCE = 4.0  # same pre-approach distance as the route guidance between gates
+
+# G13 is a gate-form waypoint (DOCK_GATE: pair + direction), like G01-G10.
+_DOCK_CENTER = gate_center(DOCK_GATE)
 DOCK = {
-    "id": "G13",
-    # Entry point on the dock line, 4 m before the balls, facing the dock (east).
-    "waypoints": ((-9.50, -12.75),),
-    "heading": 0.0,
-    "line_y": -12.75,  # the middle ball
+    "id": DOCK_GATE["id"],
+    "gate": DOCK_GATE,
+    "center": _DOCK_CENTER,
+    # Entry point on the dock line, before the gate center along its direction, facing the dock.
+    "entry": gate_pre_approach(DOCK_GATE, DOCK_APPROACH_DISTANCE),
+    "heading": math.atan2(DOCK_GATE["direction"][1], DOCK_GATE["direction"][0]),
+    "line_y": _DOCK_CENTER[1],
     "balls": ((-5.34, -11.95), (-5.34, -12.75), (-5.34, -13.70)),
     "ball_radius": 0.30,
     # The robot stops this far (m) in front of the balls: from the widest point of the ball to
@@ -42,15 +51,18 @@ DOCK = {
     # up, so touching them at robot height happens at base_link x of about -5.57.
     "stop_gap": 0.20,
     "front_offset": 0.08,  # base_link origin to the front of the robot
+    # Vision steers the run only while the whole cluster is inside the field of view: at 2.5 m the
+    # outer edges are at +-25 deg of the 30 deg half FOV. Closer, the outer balls are cut by the
+    # image border, Hough centers them too far inward and the mean bearing is biased.
+    "vision_min_range": 2.5,
 }
 
 
 def mission_points():
-    """G11-G13 as checkpoints, in the order the robot visits them.
+    """G11 and G12: the stop-and-turn points in front of the blue and green box.
 
-    G11 and G12 are the stop-and-turn points in front of the blue and green box: the robot stops
-    there, turns to face the box and photographs it. G13 is the final position, pushed into the
-    middle blue ball at the dock.
+    The robot stops there, turns to face the box and photographs it, so they are not gates
+    with a left and right ball. G13 (the dock) is a gate-form waypoint, see DOCK_GATE.
     """
     points = []
     for target in IMAGING_TARGETS:
@@ -64,23 +76,13 @@ def mission_points():
                 "heading": math.atan2(target["box"][1] - stop[1], target["box"][0] - stop[0]),
             }
         )
-    points.append(
-        {
-            "id": DOCK["id"],
-            "kind": "final",
-            "label": "dock",
-            "position": (dock_stop_x(), DOCK["line_y"]),
-            "heading": DOCK["heading"],
-        }
-    )
     return points
 
 
 def dock_stop_x(stop_gap=None):
-    """base_link x of G13: `stop_gap` meters before the widest point of the middle ball."""
+    """base_link x of the G13 stop: `stop_gap` meters before the widest point of the balls."""
     gap = DOCK["stop_gap"] if stop_gap is None else stop_gap
-    ball_x = DOCK["balls"][1][0]
-    return ball_x - DOCK["ball_radius"] - DOCK["front_offset"] - gap
+    return DOCK["center"][0] - DOCK["ball_radius"] - DOCK["front_offset"] - gap
 
 
 def wrap(angle):
@@ -140,6 +142,11 @@ def dock_line_command(y, heading, line_y, look_ahead=1.5, gain=1.6, max_turn=0.5
     """Angular command that holds the robot on the dock line using the pose estimate."""
     error = wrap(math.atan2(line_y - y, look_ahead) - heading)
     return clamp(gain * error, -max_turn, max_turn)
+
+
+def heading_hold_command(reference, heading, gain=1.6, max_turn=0.5):
+    """Angular command that keeps the heading at `reference` (world yaw)."""
+    return clamp(gain * wrap(reference - heading), -max_turn, max_turn)
 
 
 class StallDetector:

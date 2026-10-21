@@ -104,8 +104,29 @@ def distance_to_rectangle(point, rectangle):
     return math.hypot(dx, dy)
 
 
+def dock_gate():
+    """G13 in the same form as G01-G10 (id, red, green, direction) plus its center."""
+    from asv_gate_checkpoint import DOCK_GATE
+
+    gate = dict(DOCK_GATE)
+    gate["center"] = (
+        (gate["red"][0] + gate["green"][0]) / 2.0,
+        (gate["red"][1] + gate["green"][1]) / 2.0,
+    )
+    return gate
+
+
+def gate_offset(point, gate):
+    """Offset of a point from the gate center along the red->green line (+ toward green)."""
+    dx = gate["green"][0] - gate["red"][0]
+    dy = gate["green"][1] - gate["red"][1]
+    width = math.hypot(dx, dy)
+    u = ((point[0] - gate["red"][0]) * dx + (point[1] - gate["red"][1]) * dy) / (width * width)
+    return (u - 0.5) * width
+
+
 def mission_points():
-    """G11-G13 (stop-and-turn at the blue and green box, final position at the blue balls)."""
+    """G11 and G12 (stop-and-turn and photo at the blue and green box)."""
     import asv_mission_plan
 
     return asv_mission_plan.mission_points()

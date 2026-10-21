@@ -4,6 +4,8 @@ import unittest
 from asv_pair_follower import (
     FollowMode,
     PairFollower,
+    gate_center,
+    gate_pre_approach,
     guidance_to_gate,
     pair_aim_error,
     pair_midpoint,
@@ -363,6 +365,13 @@ class PairFollowerTests(unittest.TestCase):
         self.assertIsNone(self.follower.select_pair([ghost]))
         self.assertIsNone(self.follower.select_pair([wide]))
         self.assertIs(self.follower.select_pair([ghost, wide, gate]), gate)
+
+    def test_gate_center_and_pre_approach_follow_the_travel_direction(self):
+        gate = {"red": (-0.9, 10.0), "green": (0.9, 10.2), "direction": (0.0, 1.0)}
+        self.assertEqual(gate_center(gate), (0.0, 10.1))
+        self.assertEqual(gate_pre_approach(gate, 4.0), (0.0, 6.1))
+        west = {"red": (-12.0, 7.0), "green": (-12.0, 8.8), "direction": (-1.0, 0.0)}
+        self.assertEqual(gate_pre_approach(west, 4.0), (-8.0, 7.9))
 
 
 if __name__ == "__main__":

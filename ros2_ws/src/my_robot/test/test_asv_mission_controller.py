@@ -6,8 +6,8 @@ from unittest.mock import Mock, patch
 from asv_gate_checkpoint import GateState
 from asv_mission_controller import (
     AsvMissionController,
-    apply_pair_centering_correction,
     compute_drive_command,
+    fuzzy_pair_centering_command,
     gate_navigation_target,
     gate_search_turn,
     normalize_angle,
@@ -63,41 +63,61 @@ class DriveCommandTests(unittest.TestCase):
 
         self.assertEqual(angular_speed, self.parameters["max_angular_speed"])
 
-    def test_pair_centering_turns_toward_pair_midpoint(self):
-        right_pair_correction = apply_pair_centering_correction(
-            0.0,
-            {"bearing": 0.2},
-            self.parameters["max_angular_speed"],
+    def test_fuzzy_pair_centering_turns_toward_camera_centerline(self):
+        right_turn, _ = fuzzy_pair_centering_command(
+            0.2, False, self.parameters["max_angular_speed"]
         )
-        left_pair_correction = apply_pair_centering_correction(
-            0.0,
-            {"bearing": -0.2},
-            self.parameters["max_angular_speed"],
+        left_turn, _ = fuzzy_pair_centering_command(
+            -0.2, False, self.parameters["max_angular_speed"]
         )
 
-        self.assertLess(right_pair_correction, 0.0)
-        self.assertGreater(left_pair_correction, 0.0)
+        self.assertLess(right_turn, 0.0)
+        self.assertGreater(left_turn, 0.0)
 
-    def test_pair_centering_correction_preserves_route_turn_and_is_capped(self):
-        corrected_turn = apply_pair_centering_correction(
-            0.3,
-            {"bearing": -0.1},
-            self.parameters["max_angular_speed"],
+    def test_fuzzy_output_increases_with_offset_and_is_capped(self):
+        small_turn, _ = fuzzy_pair_centering_command(
+            -0.12, False, self.parameters["max_angular_speed"]
         )
-        capped_turn = apply_pair_centering_correction(
-            1.1,
-            {"bearing": -0.8},
-            self.parameters["max_angular_speed"],
+        larger_turn, _ = fuzzy_pair_centering_command(
+            -0.6, False, self.parameters["max_angular_speed"]
+        )
+        capped_turn, _ = fuzzy_pair_centering_command(
+            -1.2, False, 0.5
         )
 
-        self.assertGreater(corrected_turn, 0.3)
-        self.assertEqual(capped_turn, self.parameters["max_angular_speed"])
+        self.assertGreater(abs(larger_turn), abs(small_turn))
+        self.assertEqual(capped_turn, 0.5)
 
-    def test_pair_centering_is_inactive_without_a_valid_pair(self):
-        self.assertEqual(
-            apply_pair_centering_correction(0.25, None, 1.2),
-            0.25,
+    def test_pair_centering_hysteresis_uses_separate_enter_and_exit_thresholds(self):
+        angular_speed, is_centered = fuzzy_pair_centering_command(
+            0.03, False, self.parameters["max_angular_speed"]
         )
+        self.assertEqual(angular_speed, 0.0)
+        self.assertTrue(is_centered)
+
+        angular_speed, is_centered = fuzzy_pair_centering_command(
+            0.06, is_centered, self.parameters["max_angular_speed"]
+        )
+        self.assertEqual(angular_speed, 0.0)
+        self.assertTrue(is_centered)
+
+        angular_speed, is_centered = fuzzy_pair_centering_command(
+            0.09, is_centered, self.parameters["max_angular_speed"]
+        )
+        self.assertLess(angular_speed, 0.0)
+        self.assertFalse(is_centered)
+
+    def test_centering_reenters_deadband_at_inner_threshold(self):
+        angular_speed, is_centered = fuzzy_pair_centering_command(
+            0.03, False, self.parameters["max_angular_speed"]
+        )
+        self.assertEqual(angular_speed, 0.0)
+
+        angular_speed, is_centered = fuzzy_pair_centering_command(
+            0.04, is_centered, self.parameters["max_angular_speed"]
+        )
+        self.assertEqual(angular_speed, 0.0)
+        self.assertTrue(is_centered)
 
     def test_pair_reacquisition_allows_straight_motion_for_two_seconds(self):
         lost_since, should_continue = pair_reacquisition_status(None, 5.0)

@@ -13,10 +13,7 @@ from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
 from asv_gate_checkpoint import GateCheckpointTracker, GateState
-
-
-PAIR_CENTER_ENTER_BEARING = 0.04
-PAIR_CENTER_EXIT_BEARING = 0.08
+from asv_pair_follower import PairFollower
 
 
 class MissionState(Enum):
@@ -146,35 +143,6 @@ def compute_drive_command(
     return linear_speed, angular_command
 
 
-def fuzzy_pair_centering_command(bearing, is_centered, max_angular_speed):
-    error = abs(bearing)
-    if is_centered:
-        if error <= PAIR_CENTER_EXIT_BEARING:
-            return 0.0, True
-    elif error <= PAIR_CENTER_ENTER_BEARING:
-        return 0.0, True
-
-    small = clamp(1.0 - error / 0.35, 0.0, 1.0)
-    medium = clamp(1.0 - abs(error - 0.4) / 0.4, 0.0, 1.0)
-    large = clamp((error - 0.45) / 0.5, 0.0, 1.0)
-    membership = small + medium + large
-    if membership == 0.0:
-        magnitude = 0.8
-    else:
-        magnitude = (
-            0.15 * small + 0.45 * medium + 0.8 * large
-        ) / membership
-    angular_speed = -math.copysign(
-        min(magnitude, max_angular_speed),
-        bearing,
-    )
-    return angular_speed, False
-
-
-def pair_centerline_error(red_bearing, green_bearing):
-    return (red_bearing + green_bearing) / 2.0
-
-
 def gate_navigation_target(
     gate,
     gate_state,
@@ -273,6 +241,10 @@ class AsvMissionController(Node):
         self.declare_parameter("gate_staging_tolerance", 1.0)
         self.declare_parameter("cruise_speed", 0.55)
         self.declare_parameter("max_angular_speed", 1.2)
+        self.declare_parameter("pair_steering_gain", 1.6)
+        self.declare_parameter("pair_pass_range", 2.4)
+        self.declare_parameter("pair_exit_clearance", 0.6)
+        self.declare_parameter("search_turn_direction", 1.0)
         self.declare_parameter("turn_in_place_threshold", 0.35)
         self.declare_parameter("geofence", [-28.5, 28.5, -13.5, 13.5])
         self.declare_parameter("sensor_timeout", 1.0)
@@ -323,7 +295,14 @@ class AsvMissionController(Node):
         self.cross_track_error = 0.0
         self.heading_error = 0.0
         self.target_distance = 0.0
-        self.pair_centering_is_centered = False
+        self.pair_follower = PairFollower(
+            cruise_speed=self.cruise_speed,
+            max_angular_speed=self.max_angular_speed,
+            steering_gain=self.get_parameter("pair_steering_gain").value,
+            pass_range=self.get_parameter("pair_pass_range").value,
+            exit_clearance=self.get_parameter("pair_exit_clearance").value,
+            search_turn_direction=self.get_parameter("search_turn_direction").value,
+        )
         self.search_scan_direction = 1
         self.search_scanning = False
         self.search_scan_gate_index = 0
@@ -467,21 +446,7 @@ class AsvMissionController(Node):
             self.set_state(MissionState.FOLLOW_ROUTE, current_time)
 
         if self.state == MissionState.FOLLOW_ROUTE:
-            candidates = (
-                self.gate_tracker.candidate_pairs(
-                    self.vision_detections,
-                    self.position,
-                    self.heading,
-                )
-                if self._vision_is_fresh(current_time)
-                else []
-            )
-            observed_pair = min(candidates, key=lambda pair: pair["range"], default=None)
-            if observed_pair is None:
-                self.pair_centering_is_centered = False
-                self.publish_stop()
-            else:
-                self.follow_visual_pair(observed_pair)
+            self.follow_visual_pair(current_time)
             return
 
         elif self.state == MissionState.SURFACE_IMAGING:
@@ -491,17 +456,22 @@ class AsvMissionController(Node):
         elif self.state == MissionState.DOCKING:
             self.handle_docking(current_time)
 
-    def follow_visual_pair(self, observed_pair):
-        angular_speed, self.pair_centering_is_centered = fuzzy_pair_centering_command(
-            pair_centerline_error(
-                observed_pair["red_bearing"],
-                observed_pair["green_bearing"],
-            ),
-            self.pair_centering_is_centered,
-            self.max_angular_speed,
+    def follow_visual_pair(self, current_time):
+        if self.last_vision_time is None:
+            self.publish_stop()
+            return
+        candidates = self.gate_tracker.candidate_pairs(
+            self.vision_detections,
+            self.position,
+            self.heading,
+        )
+        linear_speed, angular_speed = self.pair_follower.update(
+            current_time,
+            candidates,
+            self.last_vision_time,
         )
         command = Twist()
-        command.linear.x = self.cruise_speed
+        command.linear.x = linear_speed
         command.angular.z = angular_speed
         self.cmd_pub.publish(command)
 
@@ -647,6 +617,8 @@ class AsvMissionController(Node):
             f"gate_state={self.gate_tracker.state.value};"
             f"gate_index={self.gate_tracker.gate_index};"
             f"gate_event={self.gate_tracker.last_event};"
+            f"follow_mode={self.pair_follower.mode.value};"
+            f"pair_error={self.pair_follower.error:.3f};"
             f"cross_track={self.cross_track_error:.3f};"
             f"heading_error={self.heading_error:.3f};"
             f"target_distance={self.target_distance:.3f};elapsed={elapsed:.1f}"

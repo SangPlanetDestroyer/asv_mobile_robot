@@ -328,6 +328,8 @@ class GateCheckpointTracker:
                         "red_bearing": red["bearing"],
                         "green_bearing": green["bearing"],
                         "range": (red["range"] + green["range"]) / 2.0,
+                        "red_range": red["range"],
+                        "green_range": green["range"],
                         "inferred_color": None,
                         "red_x": red["x"],
                         "green_x": green["x"],

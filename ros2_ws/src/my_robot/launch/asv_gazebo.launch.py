@@ -30,6 +30,7 @@ def generate_launch_description():
     enable_motion_test = LaunchConfiguration("enable_motion_test")
     gui = LaunchConfiguration("gui")
     field = LaunchConfiguration("field")
+    route_guidance = LaunchConfiguration("route_guidance")
     spawn_x = LaunchConfiguration("spawn_x")
     spawn_y = LaunchConfiguration("spawn_y")
     spawn_yaw = LaunchConfiguration("spawn_yaw")
@@ -106,13 +107,17 @@ def generate_launch_description():
             float(spawn_y.perform(context)),
             float(spawn_yaw.perform(context)),
         ]
+        overrides = {"spawn_pose": spawn_pose, "field": field.perform(context)}
+        route = route_guidance.perform(context)
+        if route:  # empty = leave the controller default (or the params file) alone
+            overrides["route_guidance"] = route == "true"
         return [
             Node(
                 package=package_name,
                 executable="asv_mission_controller",
                 name="asv_mission_controller",
                 output="screen",
-                parameters=[*parameter_sets, {"spawn_pose": spawn_pose, "field": field.perform(context)}],
+                parameters=[*parameter_sets, overrides],
             )
         ]
 
@@ -239,6 +244,7 @@ def generate_launch_description():
     return LaunchDescription(
         [
             DeclareLaunchArgument("field", default_value="left"),
+            DeclareLaunchArgument("route_guidance", default_value=""),
             DeclareLaunchArgument(
                 "spawn_x",
                 default_value=PythonExpression(["'4.47' if '", field, "' == 'right' else '-4.47'"]),

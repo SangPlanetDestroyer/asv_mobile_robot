@@ -280,17 +280,26 @@ Dari root repository, tampilkan daftar target dengan `make` atau `make help`:
 
 ```bash
 make build        # build package ROS 2 my_robot
-make test         # jalankan unit test package ROS
+make test         # jalankan semua unit test package ROS
 make headless     # jalankan robot dengan Gazebo headless
 make gazebo-gui   # jalankan robot dengan GUI Gazebo
+make rviz         # robot + GUI Gazebo + RViz
 make motion-test-gui # loop tes gerak + dashboard, hentikan dengan Ctrl+C
 make python-gui   # jalankan dashboard monitor Python
+make field        # world lapangan tanpa robot
 ```
 
+`make headless`, `make gazebo-gui`, dan `make rviz` menerima variabel `FIELD=left|right` (lapangan, default
+`left`) dan `ROUTE=true|false` (route guidance, default `true`: seluruh misi G01-G13; `false` = murni vision yang
+berhenti di ujung segmen). `make rviz` juga menerima `VIEW=top|orbit|follow` (tampilan awal RViz). Contoh:
+`make rviz FIELD=right VIEW=orbit`. Argumen yang sama ada di launch file: `field:=`, `route_guidance:=`, `view:=`.
+
 Target `make lab-*` menjalankan lab simulasi di Docker yang merekam dan
-menganalisis otomatis (`lab-build`, `lab-test`, `lab-run NAME=x`, `lab-suite`,
-`lab-analyze NAME=x`); `make headless` dan `make gazebo-gui` hanya menjalankan
-simulasi tanpa merekam. Detail di `sim_lab/README.md`.
+menganalisis otomatis (`lab-build`, `lab-test`, `lab-run NAME=x ARGS="..."`, `lab-suite`,
+`lab-analyze NAME=x`, `lab-stream`); `make headless` dan `make gazebo-gui` hanya menjalankan
+simulasi tanpa merekam. `make lab-run` tidak mengaktifkan route guidance sendiri: beri
+`ARGS="--params route_guidance=true"` untuk seluruh misi dan `--field right` untuk lapangan kanan.
+`make lab-stream` selalu menjalankan seluruh misi. Detail di `sim_lab/README.md`. Daftar lengkap: `make help`.
 
 `make headless` dan `make gazebo-gui` masing-masing membangun package sebelum
 launch. Dashboard Python menampilkan kamera, odometri, status misi, dan jumlah

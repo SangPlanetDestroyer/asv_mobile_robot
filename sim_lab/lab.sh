@@ -18,7 +18,7 @@ Usage:
       --plant           open-loop plant identification (no controller), 60 s
       --urdf-sed EXPR   sed -E expression applied to the installed URDF (experiments)
       --gpu / --cpu     force NVIDIA GPU or software rendering (default: GPU when Docker has the nvidia runtime)
-  sim_lab/lab.sh analyze [--gates A-B] NAME...  Re-run the analysis on recorded runs
+  sim_lab/lab.sh analyze [--gates A-B] [--mission] NAME...  Re-run the analysis on recorded runs
   sim_lab/lab.sh test                       Run the package unit tests in the container
 USAGE
 }
@@ -69,7 +69,10 @@ run)
 analyze)
     shift
     image_exists || { echo "image $IMAGE missing" >&2; exit 1; }
-    spec=(); if [[ ${1:-} == --gates ]]; then spec=(--gates "$2"); shift 2; fi
+    spec=()
+    while [[ ${1:-} == --gates || ${1:-} == --mission ]]; do
+        if [[ $1 == --gates ]]; then spec+=(--gates "$2"); shift 2; else spec+=(--mission); shift; fi
+    done
     dirs=(); for n in "$@"; do dirs+=("/ws/sim_lab/runs/$n"); done
     docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/ws" --entrypoint python3 "$IMAGE" /ws/sim_lab/analyze.py "${spec[@]}" "${dirs[@]}"
     ;;

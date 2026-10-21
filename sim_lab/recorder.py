@@ -149,6 +149,7 @@ class Recorder(Node):
         self.duration = duration
         self.stop_on_finish = stop_on_finish
         self.gates = field.load_gates()
+        self.mission_points = {p['id']: p for p in field.mission_points()}
         self.balls = field.load_balls()
 
         self.pose = None
@@ -219,6 +220,12 @@ class Recorder(Node):
         }
         with open(self.out / "events.jsonl", "a") as handle:
             handle.write(json.dumps(event) + "\n")
+        for point in self.mission_points.values():
+            if point["label"] == record.get("label") and self.pose is not None:
+                self.passes[point["id"]] = (
+                    round(elapsed, 1),
+                    round(math.dist(self.pose[:2], point["position"]), 2),
+                )
 
     def imu_cb(self, message):
         stamp = message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
@@ -304,6 +311,13 @@ class Recorder(Node):
             cv2.putText(frame, gate["id"], (int(cu) - 14, int(cv_) - 26),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.45, (80, 80, 80), 1)
             cv2.circle(frame, (int(cu), int(cv_)), 3, (255, 0, 255), -1)
+        for point in self.mission_points.values():
+            pu, pv = field.top_camera_pixel(*point["position"])
+            reached = point["id"] in self.passes
+            color = (0, 170, 0) if reached else (0, 120, 255)
+            cv2.drawMarker(frame, (int(pu), int(pv)), color, cv2.MARKER_DIAMOND, 14, 2)
+            cv2.putText(frame, point["id"], (int(pu) + 10, int(pv) - 8),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
         points = [field.top_camera_pixel(x, y) for x, y in self.trail]
         for first, second in zip(points, points[1:]):
             cv2.line(frame, (int(first[0]), int(first[1])), (int(second[0]), int(second[1])), (255, 120, 0), 2)
@@ -352,7 +366,7 @@ class Recorder(Node):
             "v": round(self.cmd[0], 2),
             "w": round(self.cmd[1], 2),
             "pose": "-" if pose is None else f"({pose[0]:.2f}, {pose[1]:.2f}) yaw {pose[2]:.2f}",
-            "gates_text": f"{len(self.passes)}/{len(self.gates)}",
+            "gates_text": f"{len(self.passes)}/{len(self.gates) + len(self.mission_points)}",
             "gate_lines": lines,
         }
 
@@ -394,6 +408,14 @@ class Recorder(Node):
         if self.rows % 100 == 0:
             self.csv_file.flush()
             self.det_file.flush()
+        final = self.mission_points.get("G13")
+        if (
+            final is not None
+            and "G13" not in self.passes
+            and self.status.get("state") == "FINISHED"
+            and math.dist((x, y), final["position"]) <= 0.45
+        ):
+            self.passes["G13"] = (round(elapsed, 1), round(math.dist((x, y), final["position"]), 2))
         if self.stop_on_finish and self.status.get("state") in ("FINISHED", "FAIL_SAFE"):
             self.finished_reason = self.status["state"]
             self.done = True

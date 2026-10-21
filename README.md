@@ -77,40 +77,28 @@ Topic kamera yang tersedia adalah `/camera/image_raw` dan
 `/camera/camera_info`. Robot menerima perintah gerak melalui `/cmd_vel`.
 Eksperimen reinforcement learning dipisahkan di `reinforcement-learning/`.
 
-Controller misi menavigasi gate merah-hijau G01-G10 sebagai target utama.
-Sebelum pasangan terdeteksi, robot menuju titik staging 3,5 m di sisi masuk gate.
-Jika pasangan belum ditemukan saat tiba, robot menyapu heading hingga ±180°
-dari arah gate, lalu berbalik arah untuk mencari bola tanpa berhenti diam;
-saat pasangan yang diharapkan terdeteksi,
-robot mengarahkan diri ke titik tengahnya lalu melewati garis gate menuju titik
-keluar. Urutan gate
-referensi dari posisi bola di world adalah tiga gate pertama ke arah +Y, empat
-gate baris atas ke arah -X, dan tiga gate luar ke arah -Y. Posisi odometri lokal
-diikat ke pose spawn Gazebo untuk memperkirakan posisi world robot. Deteksi
-pasangan yang sesuai menghentikan sapuan saat titik tengahnya berada di tengah
-kamera, lalu masuk ke state `DRIVE`. Hanya ada dua mode kontrol gate:
-`SEARCH` (menuju staging dan menyapu) dan `DRIVE` (menuju gate dan melintasinya).
-checkpoint tetap dihitung secara terpisah saat robot melintasi garis gate di
-dalam koridor yang ditentukan. Jika garis terlintasi di luar koridor, controller
-berhenti. Jika hanya satu warna terlihat atau pasangan tidak cocok setelah gate
-terkunci, controller tidak maju dan mencari ulang pasangan. Jika kedua bola
-sama-sama keluar dari frame setelah gate dilewati, controller dapat
-menuntaskan lintasan berdasarkan pose world.
-Saat memilih bola, controller mengutamakan pasangan terdekat yang ukuran
-lingkaran pikselnya serasi dan cocok dengan gate aktif; bola yang lebih jauh
-tidak dipakai jika pasangan terdekat tidak cocok. Satu warna saja tidak pernah
-dianggap sebagai pasangan gate.
-Estimasi jarak merah dan hijau dalam pasangan valid harus berbeda maksimal
-1,0 m.
-Saat pasangan valid terlihat di `DRIVE`, pengendali fuzzy memakai bearing
-titik tengah pasangan terhadap garis tengah kamera sebagai patokan kemudi
-utama. Besarnya putaran meningkat saat pasangan semakin jauh dari tengah.
-Hysteresis memakai batas masuk tengah 0,04 rad dan batas keluar 0,08 rad untuk
-mengurangi koreksi bolak-balik akibat noise. Jika pasangan utama sementara
-tidak terbaca, robot bergerak lurus hingga 2 detik untuk reacquisition; jika
-belum valid kembali, robot berhenti. FSM gate tetap menentukan mode gerak;
-sesudah semua gate selesai robot berhenti tanpa melanjutkan waypoint rute atau
-tugas imaging.
+Kontrol gerak aktif menggunakan pasangan bola merah-hijau dari kamera secara
+langsung; daftar waypoint dan gate G01-G10 tidak menentukan target gerak.
+Controller memilih pasangan visual terdekat yang lolos pemeriksaan geometri:
+kedua warna harus terlihat, perbedaan jarak maksimal 1,0 m, posisi vertikal
+serasi, lebar pasangan mencukupi, dan rasio diameter bola tidak lebih dari 1,5.
+Controller membandingkan bearing bola merah dan hijau terhadap garis vertikal
+tengah kamera. Selisih keseimbangan kedua bearing memberi koreksi arah agar
+pasangan terlihat simetris pada garis tersebut; robot tidak bergerak menuju
+waypoint midpoint. Robot maju dengan kecepatan jelajah 0,55 m/s dan controller
+fuzzy mengatur `angular.z`. Hysteresis memakai batas masuk 0,04 rad dan batas
+keluar 0,08 rad untuk mengurangi koreksi bolak-balik akibat noise.
+Differential-drive Gazebo menerjemahkan perintah ini menjadi perbedaan putaran
+roda kiri dan kanan. Jika pasangan valid tidak terlihat, robot langsung
+berhenti dan menunggu deteksi valid kembali. Odometer stale, timeout misi, dan
+pelanggaran geofence tetap memicu `FAIL_SAFE`.
+
+Gate tracker masih memperbarui data diagnostik berdasarkan urutan gate kiri,
+tetapi state `SEARCH`/`DRIVE`, waypoint, dan checkpoint-nya tidak lagi
+mengendalikan gerak. Status diagnostik tersedia di `/asv/monitoring` melalui
+`gate_state`, `gate_index`, dan `gate_event`; visualisasi juga tersedia di
+`/asv/gate_debug`. Robot tidak otomatis berhenti setelah G10 dalam mode kontrol
+visual ini.
 
 Topic `/asv/gate_debug` dan dashboard `make python-gui` menampilkan referensi
 posisi bola, estimasi posisi dari kamera, state FSM, dan overlay kandidat kamera.
@@ -122,28 +110,10 @@ Deteksi bola dibatasi ke estimasi jarak maksimal 5 m (`max_ball_range_m`);
 estimasi ini berasal dari diameter bola dalam piksel dan diameter fisik yang
 dikonfigurasi, bukan dari sensor depth. Siluet bola parsial kini diterima bila
 dukungan tepi lingkarannya mencapai minimal 28% dari keliling.
-Saat pasangan gate terdeteksi tetapi hijau berada di kiri garis tengah atau
-merah di kanan, controller tetap di `SEARCH` dan berputar berlawanan arah
-sapuan sampai kedua bola terdeteksi pada sisi yang benar.
-Gerak menuju gate hanya dimulai setelah pasangan merah dan hijau sama-sama
-terdeteksi serta cocok. Jika bola terdekat dari suatu warna tidak memiliki
-kandidat warna lawan dalam selisih jarak maksimal 1,0 m, robot mencari pasangan
-tanpa maju: bola merah terdekat memerintahkan putar kanan, sedangkan bola hijau
-terdekat memerintahkan putar kiri. Posisi bola yang hilang tidak diperkirakan
-dari koordinat gate.
-Status misi dan checkpoint juga tersedia di `/asv/monitoring` melalui
-`gate_state`, `gate_index`, dan `gate_event`; jumlah target default adalah 10
-pasangan.
-World lapangan kiri dan kanan masing-masing memuat 10 pasangan gate
-merah-hijau. Controller default mengikuti rute lapangan kiri.
-Navigasi controller menggunakan pose dan laju sudut dari `/odom`; IMU tersedia
-sebagai sensor simulasi tambahan tetapi tidak menjadi prasyarat misi.
-Untuk koreksi arah lebih dari `turn_in_place_threshold` (default 0,35 rad,
-sekitar 20 derajat), controller memutar robot di tempat dengan kemudi
-diferensial (`linear.x = 0` dan `angular.z` menuju target). Setelah error arah
-turun di bawah ambang itu, robot melanjutkan bergerak maju sambil mengoreksi
-arah. Jika target tepat di belakang robot, controller memilih putaran kiri
-agar arah pencarian tetap konsisten dengan posisi gate merah pada lintasan kiri.
+World lapangan kiri dan kanan masing-masing memuat 10 pasangan gate merah-hijau.
+Controller tetap memakai odometri untuk monitoring posisi, geofence, dan
+fail-safe; IMU tersedia sebagai sensor simulasi tambahan tetapi bukan
+prasyarat kontrol visual.
 
 ## Perintah Make
 

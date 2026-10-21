@@ -156,7 +156,7 @@ class GateCheckpointTracker:
             red_detections,
             green_detections,
         )
-        candidates = self._candidate_pairs(colors, position, heading)
+        candidates = self.candidate_pairs(colors, position, heading)
         observed_pair = self._match_expected_gate(candidates, gate)
         self.last_observed_pair = observed_pair
         self.partial_pair_blocked = (
@@ -295,13 +295,12 @@ class GateCheckpointTracker:
             self.last_event = f"{passed_gate['id']}_passed"
         return self.last_event
 
-    def _candidate_pairs(self, colors, position, heading):
+    def candidate_pairs(self, colors, position, heading):
         if not isinstance(colors, dict):
             return []
         reds = self._valid_detections(colors.get("red", []))
         greens = self._valid_detections(colors.get("green", []))
-        gate = self.current_gate
-        if gate is None or not reds or not greens:
+        if not reds or not greens:
             return []
 
         candidates = []
@@ -326,6 +325,8 @@ class GateCheckpointTracker:
                         "red": red_world,
                         "green": green_world,
                         "bearing": (red["bearing"] + green["bearing"]) / 2.0,
+                        "red_bearing": red["bearing"],
+                        "green_bearing": green["bearing"],
                         "range": (red["range"] + green["range"]) / 2.0,
                         "inferred_color": None,
                         "red_x": red["x"],

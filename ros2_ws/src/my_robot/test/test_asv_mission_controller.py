@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 from asv_gate_checkpoint import GateState
 from asv_mission_controller import (
     AsvMissionController,
+    MissionState,
     compute_drive_command,
     fuzzy_pair_centering_command,
     gate_navigation_target,
@@ -13,7 +14,7 @@ from asv_mission_controller import (
     normalize_angle,
     normalize_angle_prefer_left,
     pair_order_correction_turn,
-    pair_reacquisition_status,
+    pair_centerline_error,
     unmatched_color_search_turn,
 )
 
@@ -119,20 +120,32 @@ class DriveCommandTests(unittest.TestCase):
         self.assertEqual(angular_speed, 0.0)
         self.assertTrue(is_centered)
 
-    def test_pair_reacquisition_allows_straight_motion_for_two_seconds(self):
-        lost_since, should_continue = pair_reacquisition_status(None, 5.0)
-        self.assertEqual(lost_since, 5.0)
-        self.assertTrue(should_continue)
+    def test_pair_centerline_error_balances_red_and_green_against_camera_line(self):
+        self.assertAlmostEqual(pair_centerline_error(-0.15, 0.25), 0.05)
+        self.assertAlmostEqual(pair_centerline_error(-0.2, 0.2), 0.0)
 
-        _, should_continue = pair_reacquisition_status(lost_since, 6.999)
-        self.assertTrue(should_continue)
-        _, should_continue = pair_reacquisition_status(lost_since, 7.0)
-        self.assertFalse(should_continue)
-
-    def test_pair_loss_publishes_straight_command_during_grace_period(self):
+    def test_missing_visual_pair_publishes_stop(self):
         controller = AsvMissionController.__new__(AsvMissionController)
-        controller.pair_lost_since = None
-        controller.last_vision_time = 5.0
+        controller.state = MissionState.FOLLOW_ROUTE
+        controller.gate_tracker = SimpleNamespace(
+            candidate_pairs=Mock(return_value=[])
+        )
+        controller.vision_detections = {}
+        controller.position = (0.0, 0.0)
+        controller.heading = 0.0
+        controller._vision_is_fresh = Mock(return_value=True)
+        controller.pair_centering_is_centered = True
+        controller.publish_stop = Mock()
+
+        controller.run_state(1.0)
+
+        controller.publish_stop.assert_called_once_with()
+        self.assertFalse(controller.pair_centering_is_centered)
+
+    def test_visual_pair_control_moves_forward_and_centers_with_angular_velocity(self):
+        controller = AsvMissionController.__new__(AsvMissionController)
+        controller.pair_centering_is_centered = False
+        controller.max_angular_speed = 1.2
         controller.cruise_speed = 0.55
         controller.cmd_pub = Mock()
         command = SimpleNamespace(
@@ -141,25 +154,11 @@ class DriveCommandTests(unittest.TestCase):
         )
 
         with patch("asv_mission_controller.Twist", return_value=command):
-            controller.continue_straight_while_reacquiring_pair(5.5)
+            controller.follow_visual_pair({"red_bearing": -0.1, "green_bearing": 0.3})
 
         controller.cmd_pub.publish.assert_called_once_with(command)
         self.assertEqual(command.linear.x, 0.55)
-        self.assertEqual(command.angular.z, 0.0)
-        self.assertEqual(controller.pair_lost_since, 5.0)
-
-    def test_pair_loss_publishes_stop_after_two_seconds(self):
-        controller = AsvMissionController.__new__(AsvMissionController)
-        controller.pair_lost_since = 5.0
-        controller.last_vision_time = 5.0
-        controller.cruise_speed = 0.55
-        controller.publish_stop = Mock()
-        controller.cmd_pub = Mock()
-
-        controller.continue_straight_while_reacquiring_pair(7.0)
-
-        controller.publish_stop.assert_called_once_with()
-        controller.cmd_pub.publish.assert_not_called()
+        self.assertLess(command.angular.z, 0.0)
 
     def test_reverse_heading_tie_always_prefers_left(self):
         self.assertEqual(normalize_angle_prefer_left(math.pi - 0.04), math.pi)

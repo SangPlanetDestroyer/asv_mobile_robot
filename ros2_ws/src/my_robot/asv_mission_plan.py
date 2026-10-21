@@ -58,6 +58,19 @@ DOCK = {
 }
 
 
+PHOTO_TOPIC_PREFIX = "/asv/imaging"
+
+
+def photo_topic(label):
+    """ROS topic carrying the annotated photo of an imaging target (sensor_msgs/Image)."""
+    return f"{PHOTO_TOPIC_PREFIX}/{label}"
+
+
+def photo_info_topic(label):
+    """ROS topic with the JSON record of that photo (std_msgs/String), latched like the photo."""
+    return f"{photo_topic(label)}/info"
+
+
 def mission_points():
     """G11 and G12: the stop-and-turn points in front of the blue and green box.
 

@@ -20,6 +20,7 @@ Usage:
       --gpu / --cpu     force NVIDIA GPU or software rendering (default: GPU when Docker has the nvidia runtime)
   sim_lab/lab.sh analyze [--gates A-B] [--mission] NAME...  Re-run the analysis on recorded runs
   sim_lab/lab.sh test                       Run the package unit tests in the container
+  sim_lab/lab.sh gui-snapshot RUN [OUT.png] Render the monitor GUI with the photos of RUN (a mission run)
 USAGE
 }
 
@@ -80,6 +81,22 @@ test)
     image_exists || { echo "image $IMAGE missing" >&2; exit 1; }
     docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/h -v "$PWD:/ws" -w /ws/ros2_ws/src/my_robot --entrypoint bash "$IMAGE" \
         -c 'source /opt/ros/jazzy/setup.bash && PYTHONPATH=.:$PYTHONPATH python3 -m unittest discover -s test -p "test_*.py"'
+    ;;
+gui-snapshot)
+    image_exists || { echo "image $IMAGE missing" >&2; exit 1; }
+    run=${2:?gui-snapshot needs a RUN name}; out=${3:-sim_lab/runs/$run/gui.png}
+    [[ -f sim_lab/runs/$run/photos/index.jsonl ]] || { echo "no photos in sim_lab/runs/$run" >&2; exit 1; }
+    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/h -e ROS_DOMAIN_ID=$(( (RANDOM % 100) + 101 )) \
+        -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST -v "$PWD:/ws" --entrypoint bash "$IMAGE" -c "
+        source /opt/ros/jazzy/setup.bash
+        export PYTHONPATH=/ws/ros2_ws/src/my_robot:\$PYTHONPATH DISPLAY=:77
+        Xvfb :77 -screen 0 1000x1100x24 >/dev/null 2>&1 &
+        sleep 1
+        python3 /ws/sim_lab/gui_snapshot.py publisher /ws/sim_lab/runs/$run 14 &
+        publisher=\$!
+        sleep 3
+        python3 /ws/sim_lab/gui_snapshot.py capture /ws/$out 7
+        kill \$publisher 2>/dev/null; kill %1 2>/dev/null; true" 
     ;;
 *)
     usage; exit 1;;

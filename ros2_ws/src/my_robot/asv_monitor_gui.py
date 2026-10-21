@@ -2,6 +2,7 @@
 
 import json
 import math
+import time
 import tkinter as tk
 from tkinter import ttk
 
@@ -12,8 +13,74 @@ from PIL import ImageDraw
 from PIL import ImageTk
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image as ImageMessage
 from std_msgs.msg import String
+
+from asv_mission_plan import IMAGING_TARGETS, photo_info_topic, photo_topic
+
+COLOR_NAMES = {"blue": "biru", "green": "hijau"}
+IMAGING_NAMES = {"blue": "bawah permukaan", "green": "permukaan"}
+THUMBNAIL_SIZE = (316, 237)
+
+
+def box_sections():
+    """The two photo sections in the order the robot visits the boxes (blue, then green)."""
+    return [
+        {
+            "id": target["id"],
+            "label": target["label"],
+            "color": target["color"],
+            "topic": photo_topic(target["label"]),
+            "info_topic": photo_info_topic(target["label"]),
+            "title": (
+                f"{target['id']}  Box {COLOR_NAMES[target['color']]} "
+                f"({IMAGING_NAMES[target['color']]})"
+            ),
+        }
+        for target in IMAGING_TARGETS
+    ]
+
+
+def message_to_rgb(message):
+    """ROS image message -> RGB uint8 array. Raises ValueError with a message for the GUI."""
+    channel_counts = {"mono8": 1, "rgb8": 3, "bgr8": 3}
+    channel_count = channel_counts.get(message.encoding.lower())
+    if channel_count is None:
+        raise ValueError(f"Encoding kamera tidak didukung: {message.encoding}")
+    expected_size = message.height * message.step
+    data = np.frombuffer(message.data, dtype=np.uint8)
+    if data.size < expected_size:
+        raise ValueError("Frame kamera tidak lengkap")
+    rows = data[:expected_size].reshape(message.height, message.step)
+    pixels = rows[:, : message.width * channel_count]
+    if channel_count == 1:
+        frame = np.repeat(pixels.reshape(message.height, message.width, 1), 3, axis=2)
+    else:
+        frame = pixels.reshape(message.height, message.width, 3)
+        if message.encoding.lower() == "bgr8":
+            frame = frame[:, :, ::-1]
+    return np.ascontiguousarray(frame)
+
+
+def fit_image(image, size=THUMBNAIL_SIZE):
+    """Scale a PIL image down to fit `size`, keeping the aspect ratio."""
+    fitted = image.copy()
+    fitted.thumbnail(size)
+    return fitted
+
+
+def photo_caption(section, record):
+    """One line under a photo: when, whether the box was in view, and how far away."""
+    if not record:
+        return f"{section['id']}: menunggu foto..."
+    stamp = record.get("wall_time")
+    when = time.strftime("%H:%M:%S", time.localtime(stamp)) if stamp else "-"
+    visible = "ya" if record.get("box_visible") else "tidak"
+    box = record.get("box") or {}
+    distance = box.get("estimated_range_m")
+    distance_text = f" | jarak {distance:.2f} m" if isinstance(distance, (int, float)) else ""
+    return f"{section['id']} | {when} | box terlihat: {visible}{distance_text}"
 
 
 def frame_to_pil_image(frame):
@@ -34,6 +101,11 @@ class AsvMonitorGui:
         self.photo = None
         self.last_monitoring = "Menunggu data controller..."
         self.last_vision = "Menunggu data kamera..."
+        self.box_sections = box_sections()
+        self.box_frames = {}
+        self.box_records = {}
+        self.box_dirty = set()
+        self.box_widgets = {}
 
         container = ttk.Frame(self.root, padding=10)
         container.grid(sticky="nsew")
@@ -58,6 +130,26 @@ class AsvMonitorGui:
         )
         self.gate_label.grid(row=4, column=0, sticky="w", pady=(4, 0))
 
+        photos = ttk.Frame(container)
+        photos.grid(row=5, column=0, sticky="ew", pady=(10, 0))
+        for column, section in enumerate(self.box_sections):
+            photos.columnconfigure(column, weight=1, uniform="photos")
+            frame = ttk.LabelFrame(photos, text=section["title"], padding=6)
+            frame.grid(row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 6, 0))
+            image_label = ttk.Label(
+                frame,
+                text="Belum ada foto",
+                anchor="center",
+                width=THUMBNAIL_SIZE[0] // 8,
+            )
+            image_label.grid(row=0, column=0, sticky="nsew")
+            caption_label = ttk.Label(frame, text=photo_caption(section, None), wraplength=330)
+            caption_label.grid(row=1, column=0, sticky="w", pady=(4, 0))
+            self.box_widgets[section["label"]] = {
+                "image": image_label,
+                "caption": caption_label,
+            }
+
         self.node.create_subscription(
             ImageMessage, "/camera/image_raw", self._on_image, 1
         )
@@ -71,8 +163,29 @@ class AsvMonitorGui:
         self.node.create_subscription(
             String, "/asv/gate_debug", self._on_gate_debug, 10
         )
+        # The vision node keeps the last photo of each box (transient local), so a monitor that
+        # is opened after the photos were taken still shows them.
+        photo_qos = QoSProfile(
+            depth=1,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            reliability=ReliabilityPolicy.RELIABLE,
+        )
+        for section in self.box_sections:
+            self.node.create_subscription(
+                ImageMessage,
+                section["topic"],
+                lambda message, label=section["label"]: self._on_box_photo(label, message),
+                photo_qos,
+            )
+            self.node.create_subscription(
+                String,
+                section["info_topic"],
+                self._on_photo_record,
+                photo_qos,
+            )
         self.root.after(10, self._spin_ros)
         self.root.after(100, self._refresh_image)
+        self.root.after(200, self._refresh_box_photos)
 
     def _spin_ros(self):
         if not rclpy.ok():
@@ -81,31 +194,30 @@ class AsvMonitorGui:
         self.root.after(10, self._spin_ros)
 
     def _on_image(self, message):
-        channel_counts = {"mono8": 1, "rgb8": 3, "bgr8": 3}
-        channel_count = channel_counts.get(message.encoding.lower())
-        if channel_count is None:
-            self.camera_label.configure(
-                text=f"Encoding kamera tidak didukung: {message.encoding}",
-                image="",
-            )
-            return
+        try:
+            self.last_frame = message_to_rgb(message)
+        except ValueError as error:
+            self.camera_label.configure(text=str(error), image="")
 
-        expected_size = message.height * message.step
-        data = np.frombuffer(message.data, dtype=np.uint8)
-        if data.size < expected_size:
-            self.camera_label.configure(text="Frame kamera tidak lengkap", image="")
+    def _on_box_photo(self, label, message):
+        try:
+            self.box_frames[label] = message_to_rgb(message)
+        except ValueError as error:
+            self.box_widgets[label]["image"].configure(text=str(error), image="")
             return
-        rows = data[:expected_size].reshape(message.height, message.step)
-        pixels = rows[:, : message.width * channel_count]
-        if channel_count == 1:
-            frame = np.repeat(
-                pixels.reshape(message.height, message.width, 1), 3, axis=2
-            )
-        else:
-            frame = pixels.reshape(message.height, message.width, 3)
-            if message.encoding.lower() == "bgr8":
-                frame = frame[:, :, ::-1]
-        self.last_frame = np.ascontiguousarray(frame)
+        self.box_dirty.add(label)
+
+    def _on_photo_record(self, message):
+        try:
+            record = json.loads(message.data)
+        except json.JSONDecodeError:
+            return
+        label = record.get("label")
+        section = next((s for s in self.box_sections if s["label"] == label), None)
+        if section is None:
+            return
+        self.box_records[label] = record
+        self.box_widgets[label]["caption"].configure(text=photo_caption(section, record))
 
     def _on_odom(self, message):
         position = message.pose.pose.position
@@ -317,6 +429,20 @@ class AsvMonitorGui:
             )
             self.camera_label.configure(image=self.photo, text="")
         self.root.after(100, self._refresh_image)
+
+    def _refresh_box_photos(self):
+        for label in list(self.box_dirty):
+            frame = self.box_frames.get(label)
+            if frame is None:
+                continue
+            photo = ImageTk.PhotoImage(
+                fit_image(frame_to_pil_image(frame)), master=self.root
+            )
+            widgets = self.box_widgets[label]
+            widgets["image"].configure(image=photo, text="")
+            widgets["photo"] = photo  # keep a reference or Tk drops the image
+            self.box_dirty.discard(label)
+        self.root.after(200, self._refresh_box_photos)
 
     def close(self):
         self.node.destroy_node()

@@ -10,8 +10,11 @@ import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
+
+from asv_mission_plan import photo_info_topic, photo_topic
 
 
 COLOR_HSV_RANGES = {
@@ -281,6 +284,8 @@ class AsvVision(Node):
         self.last_image = None
         self.last_boxes = {}
         self.photo_count = 0
+        self.photo_image_pubs = {}
+        self.photo_info_pubs = {}
 
         self.detection_pub = self.create_publisher(String, "/asv/vision/detections", 10)
         self.status_pub = self.create_publisher(String, "/asv/vision/status", 10)
@@ -423,8 +428,42 @@ class AsvVision(Node):
         }
         with open(os.path.join(self.photo_dir, "index.jsonl"), "a") as handle:
             handle.write(json.dumps(record) + "\n")
+        self.publish_photo_image(label, annotated, record)
         self.publish_photo(record)
         self.get_logger().info(f"Foto {label}: {path} (box terlihat: {box is not None})")
+
+    def publish_photo_image(self, label, image, record=None):
+        """Publish the annotated photo so a monitor on another machine does not need the file.
+
+        Transient-local keeps the last photo and its record per label for a monitor that starts
+        later.
+        """
+        qos = QoSProfile(
+            depth=1,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            reliability=ReliabilityPolicy.RELIABLE,
+        )
+        publisher = self.photo_image_pubs.get(label)
+        if publisher is None:
+            publisher = self.create_publisher(Image, photo_topic(label), qos)
+            self.photo_image_pubs[label] = publisher
+        if record is not None:
+            info_publisher = self.photo_info_pubs.get(label)
+            if info_publisher is None:
+                info_publisher = self.create_publisher(String, photo_info_topic(label), qos)
+                self.photo_info_pubs[label] = info_publisher
+            info = String()
+            info.data = json.dumps(record, separators=(",", ":"))
+            info_publisher.publish(info)
+        message = Image()
+        message.header.stamp = self.get_clock().now().to_msg()
+        message.header.frame_id = "camera_link"
+        message.height, message.width = image.shape[:2]
+        message.encoding = "bgr8"
+        message.is_bigendian = 0
+        message.step = message.width * 3
+        message.data = image.tobytes()
+        publisher.publish(message)
 
     def publish_photo(self, record):
         output = String()

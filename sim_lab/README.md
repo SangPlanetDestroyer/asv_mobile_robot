@@ -27,6 +27,7 @@ sim_lab/lab.sh run offset --spawn -4.0 -11.0 1.7 --duration 120
 sim_lab/lab.sh run full --duration 260 --params route_guidance=true   # seluruh lintasan
 sim_lab/lab.sh analyze baseline      # ulangi analisis tanpa simulasi
 sim_lab/lab.sh test                  # unit test paket di container
+sim_lab/lab.sh gui-snapshot full     # render dashboard Python dengan foto box dari run `full` (tangkapan layar)
 ```
 
 Opsi `lab.sh run`: `--duration S`, `--spawn X Y YAW`, `--gates A-B` (hanya gate itu yang

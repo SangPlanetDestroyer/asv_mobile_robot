@@ -102,13 +102,15 @@ tidak dipakai jika pasangan terdekat tidak cocok. Satu warna saja tidak pernah
 dianggap sebagai pasangan gate.
 Estimasi jarak merah dan hijau dalam pasangan valid harus berbeda maksimal
 1,0 m.
-Saat pasangan valid terlihat di `DRIVE`, bearing tengah pasangan memberi
-koreksi proporsional pada kemudi sambil mempertahankan perintah kecepatan maju
-dari target rute. Jika pasangan utama yang sudah terkunci sementara tidak
-terbaca lagi, robot bergerak lurus hingga 2 detik. Saat pasangan valid muncul
-kembali, kontrol rute dan koreksi visual dilanjutkan; jika belum, robot berhenti.
-FSM gate tetap menentukan mode gerak; sesudah semua gate selesai robot berhenti,
-tanpa melanjutkan waypoint rute atau tugas imaging.
+Saat pasangan valid terlihat di `DRIVE`, pengendali fuzzy memakai bearing
+titik tengah pasangan terhadap garis tengah kamera sebagai patokan kemudi
+utama. Besarnya putaran meningkat saat pasangan semakin jauh dari tengah.
+Hysteresis memakai batas masuk tengah 0,04 rad dan batas keluar 0,08 rad untuk
+mengurangi koreksi bolak-balik akibat noise. Jika pasangan utama sementara
+tidak terbaca, robot bergerak lurus hingga 2 detik untuk reacquisition; jika
+belum valid kembali, robot berhenti. FSM gate tetap menentukan mode gerak;
+sesudah semua gate selesai robot berhenti tanpa melanjutkan waypoint rute atau
+tugas imaging.
 
 Topic `/asv/gate_debug` dan dashboard `make python-gui` menampilkan referensi
 posisi bola, estimasi posisi dari kamera, state FSM, dan overlay kandidat kamera.

@@ -16,6 +16,8 @@ from asv_gate_checkpoint import GateCheckpointTracker, GateState
 
 
 PAIR_REACQUISITION_GRACE_SECONDS = 2.0
+PAIR_CENTER_ENTER_BEARING = 0.04
+PAIR_CENTER_EXIT_BEARING = 0.08
 
 
 class MissionState(Enum):
@@ -145,15 +147,29 @@ def compute_drive_command(
     return linear_speed, angular_command
 
 
-def apply_pair_centering_correction(angular_speed, pair, max_angular_speed):
-    if pair is None:
-        return angular_speed
-    correction = clamp(-1.2 * pair["bearing"], -0.5, 0.5)
-    return clamp(
-        angular_speed + correction,
-        -max_angular_speed,
-        max_angular_speed,
+def fuzzy_pair_centering_command(bearing, is_centered, max_angular_speed):
+    error = abs(bearing)
+    if is_centered:
+        if error <= PAIR_CENTER_EXIT_BEARING:
+            return 0.0, True
+    elif error <= PAIR_CENTER_ENTER_BEARING:
+        return 0.0, True
+
+    small = clamp(1.0 - error / 0.35, 0.0, 1.0)
+    medium = clamp(1.0 - abs(error - 0.4) / 0.4, 0.0, 1.0)
+    large = clamp((error - 0.45) / 0.5, 0.0, 1.0)
+    membership = small + medium + large
+    if membership == 0.0:
+        magnitude = 0.8
+    else:
+        magnitude = (
+            0.15 * small + 0.45 * medium + 0.8 * large
+        ) / membership
+    angular_speed = -math.copysign(
+        min(magnitude, max_angular_speed),
+        bearing,
     )
+    return angular_speed, False
 
 
 def pair_reacquisition_status(pair_lost_since, current_time):
@@ -314,6 +330,7 @@ class AsvMissionController(Node):
         self.heading_error = 0.0
         self.target_distance = 0.0
         self.pair_lost_since = None
+        self.pair_centering_is_centered = False
         self.search_scan_direction = 1
         self.search_scanning = False
         self.search_scan_gate_index = 0
@@ -476,6 +493,7 @@ class AsvMissionController(Node):
             )
             if gate_state == GateState.SEARCH:
                 self.pair_lost_since = None
+                self.pair_centering_is_centered = False
                 if self.gate_tracker.partial_pair_blocked:
                     self.search_for_visible_gate_color(gate)
                 elif self.distance_to(target) < self.gate_staging_tolerance:
@@ -489,6 +507,7 @@ class AsvMissionController(Node):
                     else None
                 )
                 if observed_pair is None:
+                    self.pair_centering_is_centered = False
                     self.continue_straight_while_reacquiring_pair(current_time)
                 else:
                     self.pair_lost_since = None
@@ -507,6 +526,23 @@ class AsvMissionController(Node):
 
     def follow_target(self, target, observed_pair=None):
         distance = self.distance_to(target)
+        if observed_pair is not None:
+            linear_speed = self.cruise_speed
+            if distance < self.lookahead:
+                linear_speed *= clamp(distance / self.lookahead, 0.25, 1.0)
+            angular_speed, self.pair_centering_is_centered = (
+                fuzzy_pair_centering_command(
+                    observed_pair["bearing"],
+                    self.pair_centering_is_centered,
+                    self.max_angular_speed,
+                )
+            )
+            command = Twist()
+            command.linear.x = linear_speed
+            command.angular.z = angular_speed
+            self.cmd_pub.publish(command)
+            return
+
         target_heading = math.atan2(target[1] - self.position[1], target[0] - self.position[0])
         heading_error = normalize_angle_prefer_left(target_heading - self.heading)
         self.heading_error = heading_error
@@ -522,12 +558,6 @@ class AsvMissionController(Node):
             self.max_angular_speed,
             self.turn_in_place_threshold,
         )
-        angular_speed = apply_pair_centering_correction(
-            angular_speed,
-            observed_pair,
-            self.max_angular_speed,
-        )
-
         command = Twist()
         command.linear.x = linear_speed
         command.angular.z = angular_speed

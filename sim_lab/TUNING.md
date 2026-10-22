@@ -44,6 +44,35 @@ ditambah `500 + 30 x gate yang belum lewat` bila misi tidak selesai. Run bersih 
 (190 detik), jadi kecepatan hanya dipilih di antara run yang lolos penuh; kegagalan mendominasi.
 Biaya kandidat = rata-rata lapangan kiri dan kanan.
 
+## Pencarian kedua: biaya tikungan dan titik awal
+
+`search --start FILE --smooth` mulai dari overlay parameter (mis. `tuning/a/recommended_params.yaml`) dan
+menambah biaya 60 per radian untuk tikungan tertajam di atas 0,7 rad (diukur dari `trajectory.csv` dengan
+baris dan aturan yang sama seperti pemeriksaan lab). `validate` ikut membandingkan titik awalnya.
+
+## Hasil (pencarian `a` dan `b`, simulasi RTF sekitar 0,75)
+
+| | lolos bersih (validasi) | waktu run bersih |
+|---|---|---|
+| default | 8/12 dan 8/12 | sekitar 190 s |
+| `a`: g04c4 (`tuning/a/recommended_params.yaml`) | 11/12 dan 8/12 | sekitar 157 s |
+| `b`: kandidat terbaik | 9/12 | sekitar 150 s |
+
+Kesimpulan: parameter yang dituning membuat misi sekitar 30 detik lebih cepat dengan seluruh gate, foto, dan
+dock tetap berhasil di kedua lapangan, tetapi tidak jelas memperbaiki angka lolos. Semua kegagalan adalah
+pemeriksaan tikungan tajam di ambang 1,0 rad (rata-rata semua set sekitar 0,97), di sudut yang sama
+(G03 ke G04, G07 ke G08, dan G02 di lapangan kanan). Itu sifat jalur pemandu di sudut tersebut, bukan enam
+parameter ini; perbaikannya ada di geometri jalur (kode), bukan di parameter.
+
+## Diterapkan sebagai default
+
+Atas permintaan, kandidat terbaik pencarian `b` (`tuning/b/recommended_params.yaml`) sekarang menjadi default
+`asv_mission_controller` (nilai sebelumnya ada di komentar file itu dan di `PARAMETERS` di `tune.py`). Setelah
+diterapkan, empat run misi penuh tanpa `--params` selain `route_guidance` (dua per lapangan) lolos semuanya:
+10/10 gate, tanpa tikungan tajam dan tanpa sentuhan bola, 144-145 detik simulasi (sebelumnya sekitar 190),
+offset maksimum 0,04-0,07 m. Empat run itu sedikit, dan validasi 12 run per set tetap menunjukkan kegagalan
+tikungan tajam sesekali (9/12 lolos untuk set ini), jadi jangan menganggapnya terbukti bebas kegagalan.
+
 ## Validasi dan batas kesimpulan
 
 `validate` menjalankan default dan kandidat terbaik berulang pada skenario yang tidak dipakai saat mencari

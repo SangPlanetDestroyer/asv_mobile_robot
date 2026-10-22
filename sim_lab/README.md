@@ -119,7 +119,8 @@ terlewati. Posisi bola dibaca langsung dari file world.
 - **Penyelarasan normal gate saat COAST**: lebih buruk (offset 0,3-0,66 m),
   karena normal dari selisih jarak terlalu noisy. Dibuang.
 - **Kecepatan**: 0,4 dan 0,3 m/s tidak konsisten lebih baik dari 0,55 m/s pada
-  controller yang sama, jadi `cruise_speed` tidak diubah.
+  controller yang sama, jadi `cruise_speed` tidak diubah. (Kemudian `cruise_speed` dinaikkan ke 0,77
+  bersama lima parameter lain oleh tuning, lihat `sim_lab/TUNING.md`.)
 - **Pasangan berikutnya terlalu dini**: tanpa mengabaikan pasangan yang lebih jauh
   saat melewati gate, robot membelok ke gate berikutnya sebelum melewati gate
   saat ini (offset G01 -0,35 m, bola tersentuh).

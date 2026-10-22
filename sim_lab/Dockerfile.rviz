@@ -1,0 +1,8 @@
+# Optional: the lab image plus RViz 2 with software OpenGL, used to render the RViz setup under Xvfb
+# (sim_lab/lab.sh rviz-snapshot). Build it with: sim_lab/lab.sh build-rviz
+ARG BASE_IMAGE=asv-lab:latest
+FROM ${BASE_IMAGE}
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ros-jazzy-rviz2 libgl1-mesa-dri libglx-mesa0 mesa-utils \
+    && rm -rf /var/lib/apt/lists/*

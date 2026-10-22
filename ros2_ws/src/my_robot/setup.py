@@ -9,7 +9,20 @@ setup(
     name=package_name,
     version="0.1.0",
     packages=[],
-    py_modules=["asv_mission_controller", "asv_vision"],
+    py_modules=[
+        "asv_gate_checkpoint",
+        "asv_mission_controller",
+        "asv_mission_plan",
+        "asv_monitor_gui",
+        "asv_motion_test",
+        "asv_pair_follower",
+        "asv_rviz_publisher",
+        "asv_course_markers",
+        "asv_dead_reckoning",
+        "asv_rviz_config",
+        "asv_field_layout",
+        "asv_vision",
+    ],
     data_files=[
         (
             "share/ament_index/resource_index/packages",
@@ -26,11 +39,15 @@ setup(
         ),
         (os.path.join("share", package_name, "launch"), glob("launch/*.launch.py")),
         (os.path.join("share", package_name, "worlds"), glob("worlds/*.world")),
+        (os.path.join("share", package_name, "rviz"), glob("rviz/*.rviz")),
     ],
     install_requires=["setuptools"],
     entry_points={
         "console_scripts": [
             "asv_mission_controller = asv_mission_controller:main",
+            "asv_monitor_gui = asv_monitor_gui:main",
+            "asv_motion_test = asv_motion_test:main",
+            "asv_rviz_publisher = asv_rviz_publisher:main",
             "asv_vision = asv_vision:main",
         ],
     },

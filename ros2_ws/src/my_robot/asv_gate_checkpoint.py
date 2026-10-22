@@ -247,8 +247,8 @@ class GateCheckpointTracker:
         )
 
     @classmethod
-    def nearest_unmatched_color(cls, colors, maximum_pair_range_delta=1.0):
-        """Color of the nearest ball whose partner is not in view, or None.
+    def nearest_unmatched(cls, colors, maximum_pair_range_delta=1.0):
+        """(color, range) of the nearest ball whose partner is not in view, or None.
 
         None when there is no ball, or the nearest red and green are close enough in range
         to belong together. Independent of gate progress, unlike unmatched_nearest_color.
@@ -257,15 +257,25 @@ class GateCheckpointTracker:
             return None
         reds = cls._valid_detections(colors.get("red", []))
         greens = cls._valid_detections(colors.get("green", []))
+        if not reds and not greens:
+            return None
         if not reds:
-            return "green" if greens else None
+            return "green", min(detection["range"] for detection in greens)
         if not greens:
-            return "red"
+            return "red", min(detection["range"] for detection in reds)
         nearest_red = min(detection["range"] for detection in reds)
         nearest_green = min(detection["range"] for detection in greens)
         if abs(nearest_red - nearest_green) <= maximum_pair_range_delta:
             return None
-        return "red" if nearest_red < nearest_green else "green"
+        if nearest_red < nearest_green:
+            return "red", nearest_red
+        return "green", nearest_green
+
+    @classmethod
+    def nearest_unmatched_color(cls, colors, maximum_pair_range_delta=1.0):
+        """Color of the nearest ball whose partner is not in view, or None."""
+        unmatched = cls.nearest_unmatched(colors, maximum_pair_range_delta)
+        return None if unmatched is None else unmatched[0]
 
     @classmethod
     def _has_visible_ball(cls, colors):

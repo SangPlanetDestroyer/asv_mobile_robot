@@ -398,6 +398,38 @@ class PairFollowerTests(unittest.TestCase):
         error, _ = gate_guidance(gate, (0.0, 6.0), math.pi / 2)
         self.assertAlmostEqual(error, 0.0)
 
+class UnmatchedBallPivotTests(unittest.TestCase):
+    """A lone far ball must not stop a robot that has a route hint; a near one still does."""
+
+    def update(self, follower, **kwargs):
+        return follower.update(1.0, [], 1.0, **kwargs)
+
+    def test_without_a_route_hint_a_lone_ball_always_pivots(self):
+        for distance in (1.5, 4.8):
+            follower = PairFollower()
+            linear, angular = self.update(follower, unmatched_color="green", unmatched_range=distance)
+            self.assertEqual(linear, 0.0)
+            self.assertGreater(angular, 0.0)
+
+    def test_with_a_route_hint_a_far_lone_ball_keeps_driving_along_the_route(self):
+        follower = PairFollower()
+        linear, angular = self.update(follower, unmatched_color="green", unmatched_range=4.8, guide=(0.2, 8.0))
+        self.assertGreater(linear, 0.3)
+        self.assertAlmostEqual(angular, 0.32, places=2)  # steering toward the route, not a pivot at 0.7
+
+    def test_with_a_route_hint_a_near_lone_ball_still_pivots(self):
+        follower = PairFollower()
+        linear, angular = self.update(follower, unmatched_color="green", unmatched_range=2.0, guide=(0.2, 8.0))
+        self.assertEqual(linear, 0.0)
+        self.assertGreater(angular, 0.0)
+
+    def test_the_distance_limit_is_adjustable_and_a_missing_range_keeps_the_old_behavior(self):
+        far_but_limit_wide = PairFollower(unmatched_turn_range=99.0)
+        self.assertEqual(self.update(far_but_limit_wide, unmatched_color="red", unmatched_range=4.8, guide=(0.0, 8.0))[0], 0.0)
+        no_range = PairFollower()
+        self.assertEqual(self.update(no_range, unmatched_color="red", guide=(0.0, 8.0))[0], 0.0)
+
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -67,7 +67,7 @@ class DriveCommandTests(unittest.TestCase):
         controller.state = MissionState.FOLLOW_ROUTE
         controller.gate_tracker = SimpleNamespace(
             candidate_pairs=Mock(return_value=[]),
-            nearest_unmatched_color=Mock(return_value=None),
+            nearest_unmatched=Mock(return_value=None),
         )
         controller.vision_detections = {}
         controller.position = (0.0, 0.0)
@@ -90,7 +90,7 @@ class DriveCommandTests(unittest.TestCase):
             controller.run_state(1.0)
 
         controller.pair_follower.update.assert_called_once_with(
-            1.0, [], 0.9, heading=0.0, guide=None, unmatched_color=None
+            1.0, [], 0.9, heading=0.0, guide=None, unmatched_color=None, unmatched_range=None
         )
         self.assertEqual(command.linear.x, 0.3)
 
@@ -108,7 +108,7 @@ class DriveCommandTests(unittest.TestCase):
         controller = AsvMissionController.__new__(AsvMissionController)
         controller.gate_tracker = SimpleNamespace(
             candidate_pairs=Mock(return_value=pairs),
-            nearest_unmatched_color=Mock(return_value=None),
+            nearest_unmatched=Mock(return_value=None),
         )
         controller.vision_detections = {"red": [], "green": []}
         controller.position = (0.0, 0.0)
@@ -131,7 +131,7 @@ class DriveCommandTests(unittest.TestCase):
             controller.follow_visual_pair(1.0)
 
         controller.pair_follower.update.assert_called_once_with(
-            1.0, pairs, 0.95, heading=0.0, guide=None, unmatched_color=None
+            1.0, pairs, 0.95, heading=0.0, guide=None, unmatched_color=None, unmatched_range=None
         )
         controller.cmd_pub.publish.assert_called_once_with(command)
         self.assertEqual(command.linear.x, 0.5)

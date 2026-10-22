@@ -129,6 +129,15 @@ error kontrol tersedia di `/asv/monitoring` sebagai `follow_mode` dan
 `pair_error`. Parameter yang dapat diatur: `pair_steering_gain`,
 `pair_pass_range`, `pair_exit_clearance`, `search_turn_direction`,
 `cruise_speed`, dan `max_angular_speed`.
+Bila hanya satu bola terlihat (pasangannya belum), robot memutar di tempat ke arah bola yang hilang supaya tidak
+maju buta ke arah satu bola. Dengan `route_guidance` (peta rute diketahui) ini hanya berlaku bila bola itu lebih dekat
+dari `unmatched_turn_range` (3,0 m); lebih jauh, robot tetap melaju pelan mengikuti jalur rute sampai pasangan
+terlihat. Tanpa aturan ini robot berhenti dan berputar kiri-kanan di tempat setiap kali bola pertama gate
+berikutnya muncul sendirian dari jauh, terutama setelah G07 dan G03. A/B di simulasi (6 run per nilai, kedua
+lapangan): perilaku lama berhenti rata-rata 3,9 s dengan 3,8 pembalikan arah per run (1,1 s setelah G07);
+3,0 m berhenti 2,5 s tanpa pembalikan dan tanpa berhenti setelah G07, offset gate tidak berubah (rata-rata
+maksimum 0,061 m dibanding 0,058 m). 2,0 m berhenti hanya 1,2 s tetapi offset naik (rata-rata 0,086 m, dua run
+konfirmasi 0,15-0,19 m), dan 0 m (tidak pernah berputar) membuat robot gagal. Ukur dengan `sim_lab/pivots.py RUN`.
 Default enam parameter (`cruise_speed` 0,77, `max_angular_speed` 1,24, `pair_steering_gain` 1,88,
 `pair_pass_range` 2,85, `pair_exit_clearance` -0,2, `route_approach_distance` 4,04) adalah hasil tuning di
 `sim_lab/tuning/` (`sim_lab/TUNING.md`): sekitar 30 detik lebih cepat dari nilai sebelumnya (0,55; 1,2; 1,6;

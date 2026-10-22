@@ -346,6 +346,18 @@ class GateCheckpointTrackerTests(unittest.TestCase):
             "expected_pair_lost_continue_drive",
         )
 
+    def test_nearest_unmatched_also_gives_the_range_of_that_ball(self):
+        tracker = GateCheckpointTracker()
+
+        def ball(distance):
+            return {"x": 0.0, "y": 0.0, "estimated_range_m": distance, "bearing_rad": 0.0}
+
+        self.assertIsNone(tracker.nearest_unmatched({"red": [], "green": []}))
+        self.assertEqual(tracker.nearest_unmatched({"red": [ball(4.8), ball(6.1)], "green": []}), ("red", 4.8))
+        self.assertEqual(tracker.nearest_unmatched({"red": [], "green": [ball(2.0)]}), ("green", 2.0))
+        self.assertEqual(tracker.nearest_unmatched({"red": [ball(4.2)], "green": [ball(2.0)]}), ("green", 2.0))
+        self.assertIsNone(tracker.nearest_unmatched({"red": [ball(2.0)], "green": [ball(2.8)]}))
+
     def test_nearest_unmatched_color_points_to_the_ball_missing_its_partner(self):
         def ball(distance):
             return {"x": 0.0, "y": 0.0, "estimated_range_m": distance, "bearing_rad": 0.0}

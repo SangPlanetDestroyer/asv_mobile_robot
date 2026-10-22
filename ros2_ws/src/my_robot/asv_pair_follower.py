@@ -159,8 +159,10 @@ class PairFollower:
         min_pair_width=0.9,
         max_pair_width=3.2,
         left_color="red",
+        unmatched_turn_range=3.0,
     ):
         self.left_color = left_color
+        self.unmatched_turn_range = unmatched_turn_range
         self.cruise_speed = cruise_speed
         self.max_angular_speed = max_angular_speed
         self.steering_gain = steering_gain
@@ -209,6 +211,7 @@ class PairFollower:
         self.search_origin_heading = None
         self.heading = None
         self.unmatched_color = None
+        self.unmatched_range = None
         self.guide = None
 
     def select_pair(self, pairs):
@@ -238,7 +241,10 @@ class PairFollower:
                 return closest
         return min(ordered, key=lambda pair: pair["range"])
 
-    def update(self, now, pairs, measurement_time=None, heading=None, unmatched_color=None, guide=None):
+    def update(
+        self, now, pairs, measurement_time=None, heading=None, unmatched_color=None, guide=None,
+        unmatched_range=None,
+    ):
         dt = 0.0 if self.last_time is None else clamp(now - self.last_time, 0.0, 0.2)
         self.last_time = now
         self.heading = heading
@@ -248,6 +254,7 @@ class PairFollower:
             else None
         )
         self.guide = guide
+        self.unmatched_range = unmatched_range
 
         fresh = measurement_time is None or now - measurement_time <= self.stale_after
         pair = self.select_pair(pairs) if fresh else None
@@ -368,7 +375,15 @@ class PairFollower:
         # so turn in place that way (the left-color ball alone -> the missing one is on the right,
         # the right-color ball alone -> it is on the left). Never creep forward blindly toward a
         # ball already in view.
-        if self.unmatched_color is not None:
+        # With a route hint (the next gate is known) a lone ball farther than unmatched_turn_range is no
+        # reason to stop: it is usually the near ball of the next gate seen from far away, and turning on
+        # the spot for it only makes the robot pivot left and right until the pair shows up.
+        pivot_for_unmatched = self.unmatched_color is not None and not (
+            self.guide is not None
+            and self.unmatched_range is not None
+            and self.unmatched_range > self.unmatched_turn_range
+        )
+        if pivot_for_unmatched:
             turn = (
                 -self.search_turn_speed
                 if self.unmatched_color == self.left_color

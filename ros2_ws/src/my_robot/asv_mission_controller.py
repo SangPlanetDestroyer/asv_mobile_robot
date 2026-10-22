@@ -260,6 +260,8 @@ class AsvMissionController(Node):
         self.declare_parameter("pair_steering_gain", 1.8827)
         self.declare_parameter("pair_pass_range", 2.8508)
         self.declare_parameter("route_guidance", False)
+        # with route guidance: a lone ball farther than this (m) does not stop the robot to turn in place
+        self.declare_parameter("unmatched_turn_range", 3.0)
         self.declare_parameter("use_imu_heading", False)
         self.declare_parameter("imaging_mission", True)
         self.declare_parameter("dock_stop_gap", 0.20)
@@ -342,6 +344,7 @@ class AsvMissionController(Node):
             exit_clearance=self.get_parameter("pair_exit_clearance").value,
             search_turn_direction=self.get_parameter("search_turn_direction").value,
             left_color=self.field["left_color"],
+            unmatched_turn_range=self.get_parameter("unmatched_turn_range").value,
         )
         self.route_guidance = bool(self.get_parameter("route_guidance").value)
         self.route_approach_distance = self.get_parameter("route_approach_distance").value
@@ -586,15 +589,15 @@ class AsvMissionController(Node):
             self.position,
             self.heading,
         )
+        unmatched = self.gate_tracker.nearest_unmatched(self.vision_detections)
         linear_speed, angular_speed = self.pair_follower.update(
             current_time,
             candidates,
             self.last_vision_time,
             heading=self.heading,
             guide=self._route_guide(),
-            unmatched_color=self.gate_tracker.nearest_unmatched_color(
-                self.vision_detections
-            ),
+            unmatched_color=None if unmatched is None else unmatched[0],
+            unmatched_range=None if unmatched is None else unmatched[1],
         )
         self._log_follow_mode_change()
         if self.pair_follower.mode.value == "TRACK":

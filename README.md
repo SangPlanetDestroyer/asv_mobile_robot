@@ -99,7 +99,7 @@ tidak langsung merebut target.
 Hukum kontrol memakai posisi bola di kerangka kamera: lateral = jarak * tan
 (bearing), maju = jarak. Robot mengarah langsung ke titik tengah kedua bola.
 Error arah difilter low-pass, dikurangi deadband lembut 0,02 rad, dan
-dikalikan gain 1,6 sehingga `angular.z` kontinu tanpa lompatan. Kecepatan maju
+dikalikan gain 1,88 (`pair_steering_gain`) sehingga `angular.z` kontinu tanpa lompatan. Kecepatan maju
 turun sampai 35% saat error besar, tetapi tidak pernah berhenti selama pasangan
 terlihat. Mengarah ke titik di depan titik tengah pada garis normal gate
 ("carrot") sudah dicoba dan dibuang: normal dihitung dari selisih dua estimasi
@@ -108,11 +108,11 @@ pemusatan (lihat `sim_lab/README.md`).
 
 Saat pasangan hilang robot tidak langsung berhenti:
 
-- `COAST`: bila pasangan hilang pada jarak <= 2,4 m (`pair_pass_range`), robot
+- `COAST`: bila pasangan hilang pada jarak <= 2,85 m (`pair_pass_range`), robot
   lurus melewati gate karena kedua bola keluar dari FOV sekitar 1,5 m sebelum
   gate. Pasangan yang lebih jauh dari gate yang sedang dilewati (yaitu gate
   berikutnya) diabaikan sampai robot hampir mencapai bidang gate
-  (`pair_exit_clearance`, -0,1 m); tanpa itu robot memotong tikungan gate saat ini.
+  (`pair_exit_clearance`, -0,2 m); tanpa itu robot memotong tikungan gate saat ini.
   Robot tetap lurus sampai 0,5 m melewati bidang gate bila tidak ada pasangan baru.
   Bila hilang lebih jauh (dropout deteksi), steering terakhir dipertahankan dan
   dikurangi bertahap selama 0,8 detik.
@@ -129,6 +129,11 @@ error kontrol tersedia di `/asv/monitoring` sebagai `follow_mode` dan
 `pair_error`. Parameter yang dapat diatur: `pair_steering_gain`,
 `pair_pass_range`, `pair_exit_clearance`, `search_turn_direction`,
 `cruise_speed`, dan `max_angular_speed`.
+Default enam parameter (`cruise_speed` 0,77, `max_angular_speed` 1,24, `pair_steering_gain` 1,88,
+`pair_pass_range` 2,85, `pair_exit_clearance` -0,2, `route_approach_distance` 4,04) adalah hasil tuning di
+`sim_lab/tuning/` (`sim_lab/TUNING.md`): sekitar 30 detik lebih cepat dari nilai sebelumnya (0,55; 1,2; 1,6;
+2,4; -0,1; 4,0), belum diuji di robot nyata. Kecepatan 0,77 m/s di simulasi RTF 0,75 belum tentu aman di
+robot nyata; turunkan `cruise_speed` bila perlu.
 
 Jarak antar-segmen lintasan (G03 ke G04 dan G07 ke G08, sekitar 9-10 m)
 melebihi batas deteksi 5 m, sehingga pencarian murni visual berhenti di ujung
